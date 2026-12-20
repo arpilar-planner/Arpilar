@@ -1,0 +1,299 @@
+{
+  "entities": {
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Public/core identity document for an Arpilar Planner user without PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 50, "pattern": "^[a-z0-9._\\-]+$" },
+        "role": { "type": "string", "enum": ["admin", "planner", "couple"] },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "plannerColor": { "type": "string", "maxLength": 32 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "role", "displayName", "active", "createdAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Isolated PII for an Arpilar Planner user (email and phone).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "updatedAt"]
+    },
+    "Venue": {
+      "title": "Venue",
+      "description": "Verified venue catalog with areas, managed location, and calendar color.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "areas": { "type": "array", "description": "Optional list of sectors (max 10)." },
+        "locationText": { "type": "string", "maxLength": 300 },
+        "color": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "color", "active", "updatedAt"]
+    },
+    "Event": {
+      "title": "Event",
+      "description": "Event master document with isolated event metadata and access links.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "partner1Name": { "type": "string", "maxLength": 100 },
+        "partner2Name": { "type": "string", "maxLength": 100 },
+        "eventType": { "type": "string", "enum": ["casamiento", "corporativo", "xv", "cumpleanos", "personalizado"] },
+        "customEventType": { "type": "string", "maxLength": 120 },
+        "startAt": { "type": "string", "format": "date-time" },
+        "endAt": { "type": "string", "format": "date-time" },
+        "venueId": { "type": "string", "maxLength": 128 },
+        "venueName": { "type": "string", "maxLength": 120 },
+        "venueArea": { "type": "string", "maxLength": 80 },
+        "locationText": { "type": "string", "maxLength": 300 },
+        "expectedGuests": { "type": "integer" },
+        "plannerId": { "type": "string", "maxLength": 128 },
+        "plannerName": { "type": "string", "maxLength": 120 },
+        "plannerColor": { "type": "string", "maxLength": 32 },
+        "assignedByName": { "type": "string", "maxLength": 120 },
+        "salesExecutive": { "type": "string", "maxLength": 120 },
+        "coupleUserIds": { "type": "array", "description": "Linked couple user IDs (max 5)." },
+        "status": { "type": "string", "enum": ["en_proceso", "finalizado"] },
+        "revision": { "type": "integer" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "name", "eventType", "startAt", "status", "revision", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Guest": {
+      "title": "Guest",
+      "description": "Individual guest or companion record isolated under an event.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "lastName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "firstName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "familyGroup": { "type": "string", "maxLength": 120 },
+        "isOriginalList": { "type": "boolean" },
+        "isCompanion": { "type": "boolean" },
+        "primaryGuestId": { "type": "string", "maxLength": 128 },
+        "primaryGuestName": { "type": "string", "maxLength": 200 },
+        "companionRelation": { "type": "string", "maxLength": 100 },
+        "companionRelationOther": { "type": "string", "maxLength": 100 },
+        "rsvpStatus": { "type": "string", "enum": ["pending", "confirmed", "declined"] },
+        "diet": { "type": "string", "enum": ["none", "celiac", "vegetarian", "vegan", "other"] },
+        "celiacMode": { "type": "string", "enum": ["", "sealed", "adapted"] },
+        "dietOther": { "type": "string", "maxLength": 250 },
+        "email": { "type": "string", "maxLength": 200 },
+        "comment": { "type": "string", "maxLength": 2000 },
+        "tableId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "eventId", "lastName", "firstName", "isOriginalList", "isCompanion", "rsvpStatus", "diet", "updatedAt"]
+    },
+    "RsvpSubmission": {
+      "title": "RsvpSubmission",
+      "description": "Public RSVP response stored under an event.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "primaryLastName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "primaryFirstName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "attending": { "type": "boolean" },
+        "totalPeople": { "type": "integer" },
+        "submittedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "eventId", "primaryLastName", "primaryFirstName", "attending", "totalPeople", "submittedAt"]
+    },
+    "Table": {
+      "title": "Table",
+      "description": "Seating table within an event.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "sizeType": { "type": "string", "enum": ["medium", "large"] },
+        "capacity": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "eventId", "name", "sizeType", "capacity", "updatedAt"]
+    },
+    "Note": {
+      "title": "Note",
+      "description": "Shared note between couple and planner for an event.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "section": { "type": "string", "enum": ["couple", "planner"] },
+        "content": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "authorRole": { "type": "string", "enum": ["admin", "planner", "couple"] },
+        "revision": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "eventId", "section", "content", "authorId", "authorName", "authorRole", "revision", "updatedAt"]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "Event task optionally dated and synchronized with the calendar.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "assignee": { "type": "string", "enum": ["couple", "planner"] },
+        "completed": { "type": "boolean" },
+        "dueDate": { "type": "string", "maxLength": 40 },
+        "dueTime": { "type": "string", "maxLength": 20 },
+        "linkUrl": { "type": "string", "maxLength": 500 },
+        "sourceNoteId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "eventId", "title", "assignee", "completed", "createdBy", "updatedAt"]
+    },
+    "CalendarEntry": {
+      "title": "CalendarEntry",
+      "description": "Scheduled appointment, venue visit, tasting, or meeting for an event.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "entryType": { "type": "string", "enum": ["reunion", "visita", "degustacion", "otro"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "startAt": { "type": "string", "format": "date-time" },
+        "endAt": { "type": "string", "format": "date-time" },
+        "allDay": { "type": "boolean" },
+        "meetingUrl": { "type": "string", "maxLength": 500 },
+        "locationText": { "type": "string", "maxLength": 300 },
+        "participants": { "type": "string", "enum": ["couple", "planner", "both"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "eventId", "entryType", "title", "startAt", "allDay", "participants", "createdBy", "updatedAt"]
+    },
+    "Vendor": {
+      "title": "Vendor",
+      "description": "Curated vendor catalog managed by Arpilar and visible to clients.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "category": { "type": "string", "enum": ["catering", "barra", "djs", "foto_video", "ambientadoras", "extras"] },
+        "subcategory": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 600 },
+        "websiteUrl": { "type": "string", "maxLength": 400 },
+        "instagramHandle": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 80 },
+        "email": { "type": "string", "maxLength": 200 },
+        "imageUrl": { "type": "string", "maxLength": 600 },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "category", "active", "updatedAt"]
+    },
+    "EventVendor": {
+      "title": "EventVendor",
+      "description": "Hired/selected vendor listed under Organización del evento.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "vendorId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["seleccionado", "contratado", "confirmado"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "eventId", "name", "category", "status", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Per-account persistent notification record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "body": { "type": "string", "maxLength": 500 },
+        "targetSection": { "type": "string", "maxLength": 60 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "recipientUid", "eventId", "title", "read", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublic" },
+      "description": "Core user role and display profile."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Isolated user PII (email, phone)."
+    },
+    "/venues/{venueId}": {
+      "schema": { "$ref": "#/entities/Venue" },
+      "description": "Managed venue catalog."
+    },
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/Event" },
+      "description": "Events managed by Arpilar."
+    },
+    "/events/{eventId}/guests/{guestId}": {
+      "schema": { "$ref": "#/entities/Guest" },
+      "description": "Guests belonging to an event."
+    },
+    "/events/{eventId}/rsvp_submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/RsvpSubmission" },
+      "description": "Public RSVP submissions for an event."
+    },
+    "/events/{eventId}/tables/{tableId}": {
+      "schema": { "$ref": "#/entities/Table" },
+      "description": "Seating tables for an event."
+    },
+    "/events/{eventId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/Note" },
+      "description": "Shared notes for an event."
+    },
+    "/events/{eventId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/Task" },
+      "description": "Tasks for an event."
+    },
+    "/events/{eventId}/calendar_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/CalendarEntry" },
+      "description": "Calendar appointments for an event."
+    },
+    "/events/{eventId}/event_vendors/{eventVendorId}": {
+      "schema": { "$ref": "#/entities/EventVendor" },
+      "description": "Vendors contracted for an event (Organización del evento)."
+    },
+    "/vendors/{vendorId}": {
+      "schema": { "$ref": "#/entities/Vendor" },
+      "description": "Catalog of Arpilar vendors."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Per-user notifications."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Arpilar Planner",
+  "description": "Plataforma integral de organización de eventos, invitados, mesas, calendario y proveedores para Arpilar.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,59 @@
+name: PostgreSQL Persistence CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  persistence-and-postgres:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: arpilar_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_local_test_password_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d arpilar_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies (frozen bun.lock)
+        run: bun install --frozen-lockfile
+
+      - name: Run isolated SQLite persistence & guard tests
+        run: ./node_modules/.bin/tsx scripts/test-persistence.mjs
+
+      - name: Run two-consecutive-republish simulation test
+        run: ./node_modules/.bin/tsx scripts/test-republish-simulation.ts
+
+      - name: Run real API persistence & concurrency checks
+        run: ./node_modules/.bin/tsx scripts/test-api-persistence.ts
+
+      - name: Run real PostgreSQL 16 integration tests
+        env:
+          PG_TEST_HOST: 127.0.0.1
+          PG_TEST_PORT: '5432'
+          PG_TEST_DB: arpilar_test
+          PG_TEST_ADMIN_USER: postgres
+          PG_TEST_ADMIN_PASSWORD: ci_local_test_password_only
+        run: ./node_modules/.bin/tsx scripts/test-postgres-integration.ts

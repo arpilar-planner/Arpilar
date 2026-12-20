@@ -1,0 +1,12 @@
+<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 600'>
+  <defs>
+    <linearGradient id='g' x1='0' y1='0' x2='1' y2='1'>
+      <stop offset='0%' stop-color='#F3EFE7'/>
+      <stop offset='100%' stop-color='#E5DDD0'/>
+    </linearGradient>
+  </defs>
+  <rect width='600' height='600' fill='url(#g)'/>
+  <rect x='36' y='36' width='528' height='528' fill='none' stroke='#4A5745' stroke-opacity='0.22' stroke-width='2'/>
+  <path d='M220 190h160l-68 110v95h44v14H244v-14h44v-95L220 190z' fill='none' stroke='#6B7B65' stroke-width='4' stroke-linejoin='round'/><line x1='248' y1='235' x2='352' y2='235' stroke='#A78B7D' stroke-width='3'/>
+  <text x='300' y='510' text-anchor='middle' font-family='Georgia, serif' font-size='24' letter-spacing='3' fill='#4A5745' opacity='0.85'>COCTELERÍA DE AUTOR</text>
+</svg>

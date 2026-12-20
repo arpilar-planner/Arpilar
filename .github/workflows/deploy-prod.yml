@@ -1,0 +1,555 @@
+name: Deploy Production (Cloud Run)
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'Acción a ejecutar en arpilar-planner (producción)'
+        required: true
+        type: choice
+        default: 'deploy'
+        options:
+          - deploy
+          - rollback
+      rollback_revision:
+        description: 'Solo para rollback: nombre exacto de la revisión destino (vacío = revisión estable anterior)'
+        required: false
+        type: string
+        default: ''
+      confirm_production:
+        description: 'Confirmo operar sobre el servicio productivo arpilar-planner (gen-lang-client-0991797460 / us-west1)'
+        required: true
+        type: boolean
+        default: false
+
+# Evita despliegues o rollbacks simultáneos sobre producción
+concurrency:
+  group: deploy-arpilar-planner-prod
+  cancel-in-progress: false
+
+# Permisos mínimos por defecto (id-token solo en jobs que autentican con OIDC)
+permissions:
+  contents: read
+
+env:
+  GCP_PROJECT_ID: gen-lang-client-0991797460
+  GCP_REGION: us-west1
+  CLOUD_RUN_SERVICE: arpilar-planner
+  CLOUD_SQL_INSTANCE: gen-lang-client-0991797460:us-west1:arpilar-planner-db
+  SQL_DB_NAME: arpilar_planner
+  SQL_USER: arpilar_app
+  GCS_BUCKET_NAME: arpilar-planner-files-prod-629136629886
+  CONTAINER_PORT: '3000'
+  RUNTIME_SERVICE_ACCOUNT: arpilar-planner-runtime@gen-lang-client-0991797460.iam.gserviceaccount.com
+  BUILD_SERVICE_ACCOUNT: arpilar-planner-build@gen-lang-client-0991797460.iam.gserviceaccount.com
+  # Referencias a Secret Manager (versiones fijas existentes, sin valores en el repo)
+  SECRET_SQL_PASSWORD_REF: arpilar-sql-password:2
+  SECRET_SESSION_REF: arpilar-session-secret:2
+  SECRET_INVITE_SIGNING_REF: arpilar-invite-signing-secret:2
+
+jobs:
+  # ===========================================================================
+  # 1. Validación previa (rama main, confirmación, TS, build y pruebas PG 16)
+  #    Usa exclusivamente PostgreSQL 16 efímero en 127.0.0.1 — nunca producción.
+  # ===========================================================================
+  verify-and-build:
+    name: Verify TypeScript, Build & PostgreSQL Tests
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'deploy'
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: arpilar_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_local_test_password_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d arpilar_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Verify main branch and explicit confirmation
+        env:
+          GIT_REF: ${{ github.ref }}
+          CONFIRMED: ${{ inputs.confirm_production }}
+        run: |
+          if [ "${GIT_REF}" != "refs/heads/main" ]; then
+            echo "::error::La publicación a producción solo se permite desde la rama main (recibido: ${GIT_REF})."
+            exit 1
+          fi
+          if [ "${CONFIRMED}" != "true" ]; then
+            echo "::error::Debés marcar confirm_production=true para ejecutar una publicación a producción."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies (frozen bun.lock)
+        run: bun install --frozen-lockfile
+
+      - name: TypeScript check (tsc --noEmit)
+        run: bun run lint
+
+      - name: Production frontend build (vite build)
+        env:
+          VITE_PUBLIC_APP_URL: ${{ vars.VITE_PUBLIC_APP_URL || '' }}
+        run: bun run build
+
+      - name: Run isolated SQLite persistence & guard tests
+        run: ./node_modules/.bin/tsx scripts/test-persistence.mjs
+
+      - name: Run two-consecutive-republish simulation test
+        run: ./node_modules/.bin/tsx scripts/test-republish-simulation.ts
+
+      - name: Run real API persistence & concurrency checks
+        run: ./node_modules/.bin/tsx scripts/test-api-persistence.ts
+
+      - name: Run real PostgreSQL 16 integration tests (isolated CI container)
+        env:
+          PG_TEST_HOST: 127.0.0.1
+          PG_TEST_PORT: '5432'
+          PG_TEST_DB: arpilar_test
+          PG_TEST_ADMIN_USER: postgres
+          PG_TEST_ADMIN_PASSWORD: ci_local_test_password_only
+        run: ./node_modules/.bin/tsx scripts/test-postgres-integration.ts
+
+  # ===========================================================================
+  # 2. Compilación de imagen + despliegue SIN tráfico + verificación real
+  #    de Cloud SQL y Cloud Storage + transferencia segura de tráfico
+  # ===========================================================================
+  deploy-production:
+    name: Deploy Canary Revision, Verify DB/GCS & Shift Traffic
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'deploy'
+    needs: [verify-and-build]
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Verify main branch and required GitHub variables
+        env:
+          GIT_REF: ${{ github.ref }}
+          WIF_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+        run: |
+          if [ "${GIT_REF}" != "refs/heads/main" ]; then
+            echo "::error::Despliegue bloqueado fuera de la rama main (${GIT_REF})."
+            exit 1
+          fi
+          if [ -z "${WIF_PROVIDER}" ]; then
+            echo "::error::Falta configurar la variable de repositorio GCP_WORKLOAD_IDENTITY_PROVIDER."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation (OIDC)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.BUILD_SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Verify existing Cloud Run service and record previous revision
+        id: preflight
+        run: |
+          set -euo pipefail
+          SERVICE_JSON="$(gcloud run services describe "${CLOUD_RUN_SERVICE}" \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}" \
+            --format=json)"
+
+          SERVICE_URL="$(printf '%s' "${SERVICE_JSON}" | jq -r '.status.url // empty')"
+          PREVIOUS_REV="$(printf '%s' "${SERVICE_JSON}" | jq -r '
+            ([.status.traffic[]? | select((.percent // 0) == 100 and (.revisionName // "") != "") | .revisionName][0])
+            // .status.latestReadyRevisionName
+            // empty
+          ')"
+
+          if [ -z "${SERVICE_URL}" ] || [ -z "${PREVIOUS_REV}" ]; then
+            echo "::error::No se pudo determinar la URL o revisión activa del servicio ${CLOUD_RUN_SERVICE}."
+            exit 1
+          fi
+
+          AR_REPO="${{ vars.AR_REPOSITORY }}"
+          if [ -z "${AR_REPO}" ]; then
+            AR_REPO="arpilar-planner"
+          fi
+          SHORT_SHA="$(printf '%s' "${GITHUB_SHA}" | cut -c1-7)"
+          IMAGE_URI="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${AR_REPO}/arpilar-planner:${GITHUB_SHA}"
+          REVISION_SUFFIX="gh-${SHORT_SHA}-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+
+          echo "service_url=${SERVICE_URL}" >> "${GITHUB_OUTPUT}"
+          echo "previous_rev=${PREVIOUS_REV}" >> "${GITHUB_OUTPUT}"
+          echo "ar_repo=${AR_REPO}" >> "${GITHUB_OUTPUT}"
+          echo "image_uri=${IMAGE_URI}" >> "${GITHUB_OUTPUT}"
+          echo "revision_suffix=${REVISION_SUFFIX}" >> "${GITHUB_OUTPUT}"
+
+          echo "Servicio verificado: ${CLOUD_RUN_SERVICE}"
+          echo "Revisión activa previa (respaldo para rollback): ${PREVIOUS_REV}"
+
+      - name: Configure Docker auth for Artifact Registry
+        run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
+
+      - name: Build and push immutable Docker image
+        env:
+          IMAGE_URI: ${{ steps.preflight.outputs.image_uri }}
+          VITE_PUBLIC_APP_URL: ${{ vars.VITE_PUBLIC_APP_URL || '' }}
+        run: |
+          set -euo pipefail
+          docker build \
+            --build-arg "VITE_PUBLIC_APP_URL=${VITE_PUBLIC_APP_URL}" \
+            -t "${IMAGE_URI}" \
+            .
+          docker push "${IMAGE_URI}"
+
+      - name: Deploy candidate revision WITHOUT traffic (preserving existing prod config)
+        id: deploy_canary
+        env:
+          IMAGE_URI: ${{ steps.preflight.outputs.image_uri }}
+          REVISION_SUFFIX: ${{ steps.preflight.outputs.revision_suffix }}
+          PREVIOUS_REV: ${{ steps.preflight.outputs.previous_rev }}
+        run: |
+          set -euo pipefail
+          # --update-env-vars y --update-secrets conservan cualquier variable/secreto adicional
+          # ya configurado en Cloud Run (por ejemplo VITE_PUBLIC_APP_URL, GEMINI_API_KEY, etc.).
+          # --add-cloudsql-instances asegura el socket existente sin quitar otros adjuntos.
+          # --no-traffic impide afectar a los usuarios hasta validar PostgreSQL y Cloud Storage reales.
+          gcloud run deploy "${CLOUD_RUN_SERVICE}" \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}" \
+            --image="${IMAGE_URI}" \
+            --service-account="${RUNTIME_SERVICE_ACCOUNT}" \
+            --port="${CONTAINER_PORT}" \
+            --add-cloudsql-instances="${CLOUD_SQL_INSTANCE}" \
+            --update-env-vars="APP_ENV=production,NODE_ENV=production,DATABASE_BACKEND=postgres,SQL_HOST=/cloudsql/${CLOUD_SQL_INSTANCE},SQL_DB_NAME=${SQL_DB_NAME},SQL_USER=${SQL_USER},STORAGE_BACKEND=gcs,GCS_BUCKET_NAME=${GCS_BUCKET_NAME},REQUIRE_EXPLICIT_SECRETS=true,ALLOW_LEGACY_STARTUP_REWRITES=false" \
+            --update-secrets="SQL_PASSWORD=${SECRET_SQL_PASSWORD_REF},SESSION_SECRET=${SECRET_SESSION_REF},INVITE_SIGNING_SECRET=${SECRET_INVITE_SIGNING_REF}" \
+            --no-traffic \
+            --tag="candidate" \
+            --revision-suffix="${REVISION_SUFFIX}" \
+            --quiet
+
+          CANDIDATE_REV="${CLOUD_RUN_SERVICE}-${REVISION_SUFFIX}"
+          CANDIDATE_URL="$(gcloud run services describe "${CLOUD_RUN_SERVICE}" \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}" \
+            --format=json | jq -r '.status.traffic[]? | select(.tag == "candidate") | .url // empty' | head -n1)"
+
+          if [ -z "${CANDIDATE_URL}" ]; then
+            echo "::error::No se encontró la URL con tag 'candidate' para la revisión ${CANDIDATE_REV}."
+            exit 1
+          fi
+          if [ "${CANDIDATE_REV}" = "${PREVIOUS_REV}" ]; then
+            echo "::error::La revisión candidata coincide con la revisión previa (${CANDIDATE_REV})."
+            exit 1
+          fi
+
+          echo "candidate_rev=${CANDIDATE_REV}" >> "${GITHUB_OUTPUT}"
+          echo "candidate_url=${CANDIDATE_URL}" >> "${GITHUB_OUTPUT}"
+          echo "Revisión candidata desplegada sin tráfico: ${CANDIDATE_REV}"
+
+      - name: Verify candidate revision metadata, secrets, Cloud SQL and Cloud Storage
+        env:
+          CANDIDATE_REV: ${{ steps.deploy_canary.outputs.candidate_rev }}
+          CANDIDATE_URL: ${{ steps.deploy_canary.outputs.candidate_url }}
+        run: |
+          set -euo pipefail
+
+          # 1. Confirmar metadatos de seguridad en la revisión creada (sin imprimir valores secretos)
+          REV_JSON="$(gcloud run revisions describe "${CANDIDATE_REV}" \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}" \
+            --format=json)"
+
+          REV_SA="$(printf '%s' "${REV_JSON}" | jq -r '.spec.serviceAccountName // empty')"
+          REV_CLOUDSQL="$(printf '%s' "${REV_JSON}" | jq -r '.metadata.annotations["run.googleapis.com/cloudsql-instances"] // empty')"
+          REV_READY="$(printf '%s' "${REV_JSON}" | jq -r '[.status.conditions[]? | select(.type == "Ready") | .status][0] // empty')"
+
+          if [ "${REV_READY}" != "True" ]; then
+            echo "::error::La revisión candidata no está Ready (${REV_READY}). Tráfico NO transferido."
+            exit 1
+          fi
+          if [ "${REV_SA}" != "${RUNTIME_SERVICE_ACCOUNT}" ]; then
+            echo "::error::Cuenta de servicio incorrecta en revisión candidata: ${REV_SA}"
+            exit 1
+          fi
+          case ",${REV_CLOUDSQL}," in
+            *",${CLOUD_SQL_INSTANCE},"*) ;;
+            *)
+              echo "::error::Falta la instancia Cloud SQL ${CLOUD_SQL_INSTANCE} en la revisión candidata (${REV_CLOUDSQL})."
+              exit 1
+              ;;
+          esac
+
+          # Verificar env vars obligatorias y que las sensibles provengan de Secret Manager
+          printf '%s' "${REV_JSON}" | jq -e \
+            --arg db_backend "postgres" \
+            --arg st_backend "gcs" \
+            --arg db_name "${SQL_DB_NAME}" \
+            --arg db_user "${SQL_USER}" \
+            --arg bucket "${GCS_BUCKET_NAME}" \
+            --arg sql_host "/cloudsql/${CLOUD_SQL_INSTANCE}" \
+            '
+              (.spec.containers[0].env // []) as $envs |
+              def getVal($k): ($envs | map(select(.name == $k)) | .[0].value // "");
+              def isSecretRef($k): ($envs | map(select(.name == $k)) | .[0].valueFrom.secretKeyRef.name // "") != "";
+              getVal("DATABASE_BACKEND") == $db_backend and
+              getVal("STORAGE_BACKEND") == $st_backend and
+              getVal("SQL_DB_NAME") == $db_name and
+              getVal("SQL_USER") == $db_user and
+              getVal("GCS_BUCKET_NAME") == $bucket and
+              getVal("SQL_HOST") == $sql_host and
+              isSecretRef("SQL_PASSWORD") and
+              isSecretRef("SESSION_SECRET") and
+              isSecretRef("INVITE_SIGNING_SECRET")
+            ' > /dev/null
+
+          echo "Metadatos de revisión, Cloud SQL y Secret Manager verificados correctamente."
+
+          # 2. Verificar que la página principal responda HTTP 200
+          ROOT_CODE="$(curl -sS -o /tmp/candidate_root.html -w '%{http_code}' --max-time 20 "${CANDIDATE_URL}/")"
+          if [ "${ROOT_CODE}" != "200" ]; then
+            echo "::error::GET / en revisión candidata devolvió HTTP ${ROOT_CODE}. Tráfico NO transferido."
+            exit 1
+          fi
+
+          # 3. Verificación REAL de PostgreSQL y Cloud Storage vía /api/auth/me:
+          #    En server.ts, startServer() valida Cloud SQL (verifyRuntimeReadiness) y
+          #    Cloud Storage (checkReadiness). Si cualquiera falla, /api/auth/me responde 503
+          #    con persistenceBlocked=true. Si responde 200, además consulta users en vivo.
+          OK="false"
+          for attempt in $(seq 1 10); do
+            HTTP_CODE="$(curl -sS -o /tmp/candidate_me.json -w '%{http_code}' --max-time 20 "${CANDIDATE_URL}/api/auth/me" || echo "000")"
+            echo "Intento ${attempt}/10 -> GET /api/auth/me HTTP ${HTTP_CODE}"
+            if [ "${HTTP_CODE}" = "200" ]; then
+              if jq -e '(.persistenceBlocked != true) and (.hasAnyUsers == true)' /tmp/candidate_me.json > /dev/null; then
+                OK="true"
+                break
+              else
+                echo "::error::/api/auth/me devolvió 200 pero no pasó validación de integridad (hasAnyUsers/persistenceBlocked)."
+                jq '{hasAnyUsers, maintenanceMode, requiresBootstrapSecret, persistenceBlocked, code}' /tmp/candidate_me.json || true
+                exit 1
+              fi
+            fi
+            if [ "${HTTP_CODE}" = "503" ]; then
+              echo "::error::La revisión candidata entró en bloqueo fail-closed (HTTP 503). Tráfico NO transferido."
+              jq '{code, error, persistenceBlocked, maintenanceMode}' /tmp/candidate_me.json || true
+              exit 1
+            fi
+            sleep 3
+          done
+
+          if [ "${OK}" != "true" ]; then
+            echo "::error::La revisión candidata no superó la comprobación de PostgreSQL/GCS. Tráfico NO transferido."
+            exit 1
+          fi
+
+          echo "Comprobación real de PostgreSQL y Cloud Storage APROBADA en ${CANDIDATE_REV}."
+          jq '{hasAnyUsers, maintenanceMode, requiresBootstrapSecret}' /tmp/candidate_me.json
+
+      - name: Transfer 100% traffic to verified candidate revision
+        id: traffic
+        env:
+          CANDIDATE_REV: ${{ steps.deploy_canary.outputs.candidate_rev }}
+          PREVIOUS_REV: ${{ steps.preflight.outputs.previous_rev }}
+        run: |
+          set -euo pipefail
+          gcloud run services update-traffic "${CLOUD_RUN_SERVICE}" \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}" \
+            --to-revisions="${CANDIDATE_REV}=100" \
+            --update-tags="prev-stable=${PREVIOUS_REV}" \
+            --remove-tags="candidate" \
+            --quiet
+
+      - name: Smoke test live production URL after traffic shift
+        id: smoke_live
+        env:
+          SERVICE_URL: ${{ steps.preflight.outputs.service_url }}
+        run: |
+          set -euo pipefail
+          ROOT_CODE="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "${SERVICE_URL}/")"
+          if [ "${ROOT_CODE}" != "200" ]; then
+            echo "::error::Smoke test post-tráfico falló en GET / (HTTP ${ROOT_CODE})."
+            exit 1
+          fi
+          ME_CODE="$(curl -sS -o /tmp/live_me.json -w '%{http_code}' --max-time 20 "${SERVICE_URL}/api/auth/me")"
+          if [ "${ME_CODE}" != "200" ] || ! jq -e '(.persistenceBlocked != true) and (.hasAnyUsers == true)' /tmp/live_me.json > /dev/null; then
+            echo "::error::Smoke test post-tráfico falló en /api/auth/me (HTTP ${ME_CODE})."
+            exit 1
+          fi
+          echo "URL productiva verificada correctamente: ${SERVICE_URL}"
+
+      - name: Automatic rollback if post-traffic smoke test fails
+        if: failure() && steps.traffic.outcome == 'success' && steps.smoke_live.outcome == 'failure'
+        env:
+          PREVIOUS_REV: ${{ steps.preflight.outputs.previous_rev }}
+        run: |
+          set -euo pipefail
+          echo "::warning::Revirtiendo tráfico automáticamente a la revisión previa: ${PREVIOUS_REV}"
+          gcloud run services update-traffic "${CLOUD_RUN_SERVICE}" \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}" \
+            --to-revisions="${PREVIOUS_REV}=100" \
+            --quiet
+
+      - name: Write deployment summary
+        if: always()
+        env:
+          SERVICE_URL: ${{ steps.preflight.outputs.service_url }}
+          PREVIOUS_REV: ${{ steps.preflight.outputs.previous_rev }}
+          CANDIDATE_REV: ${{ steps.deploy_canary.outputs.candidate_rev }}
+          IMAGE_URI: ${{ steps.preflight.outputs.image_uri }}
+          SMOKE_OUTCOME: ${{ steps.smoke_live.outcome }}
+          TRAFFIC_OUTCOME: ${{ steps.traffic.outcome }}
+        run: |
+          {
+            echo "### Publicación de Arpilar Planner (Producción)"
+            echo ""
+            echo "- **Servicio:** \`${CLOUD_RUN_SERVICE}\` (\`${GCP_PROJECT_ID}\` / \`${GCP_REGION}\`)"
+            echo "- **Commit:** \`${GITHUB_SHA}\`"
+            echo "- **Imagen:** \`${IMAGE_URI:-N/A}\`"
+            echo "- **Revisión previa (respaldo):** \`${PREVIOUS_REV:-N/A}\`"
+            echo "- **Revisión candidata:** \`${CANDIDATE_REV:-N/A}\`"
+            echo "- **Transferencia de tráfico:** \`${TRAFFIC_OUTCOME:-skipped}\`"
+            echo "- **Verificación en vivo:** \`${SMOKE_OUTCOME:-skipped}\`"
+            echo "- **URL:** ${SERVICE_URL:-N/A}"
+            echo ""
+            echo "Si necesitás volver atrás, ejecutá este workflow con \`action=rollback\` y \`confirm_production=true\`."
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  # ===========================================================================
+  # 3. Rollback manual a la revisión estable anterior o a una específica
+  # ===========================================================================
+  rollback-production:
+    name: Rollback Production Traffic
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'rollback'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Verify main branch, confirmation and required GitHub variables
+        env:
+          GIT_REF: ${{ github.ref }}
+          CONFIRMED: ${{ inputs.confirm_production }}
+          WIF_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+        run: |
+          if [ "${GIT_REF}" != "refs/heads/main" ]; then
+            echo "::error::El rollback solo se permite desde la rama main (recibido: ${GIT_REF})."
+            exit 1
+          fi
+          if [ "${CONFIRMED}" != "true" ]; then
+            echo "::error::Debés marcar confirm_production=true para ejecutar un rollback."
+            exit 1
+          fi
+          if [ -z "${WIF_PROVIDER}" ]; then
+            echo "::error::Falta configurar la variable de repositorio GCP_WORKLOAD_IDENTITY_PROVIDER."
+            exit 1
+          fi
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation (OIDC)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.BUILD_SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Resolve target revision and shift traffic
+        env:
+          REQUESTED_REV: ${{ inputs.rollback_revision }}
+        run: |
+          set -euo pipefail
+          SERVICE_JSON="$(gcloud run services describe "${CLOUD_RUN_SERVICE}" \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}" \
+            --format=json)"
+
+          SERVICE_URL="$(printf '%s' "${SERVICE_JSON}" | jq -r '.status.url // empty')"
+          CURRENT_REV="$(printf '%s' "${SERVICE_JSON}" | jq -r '
+            ([.status.traffic[]? | select((.percent // 0) == 100 and (.revisionName // "") != "") | .revisionName][0])
+            // .status.latestReadyRevisionName
+            // empty
+          ')"
+
+          TARGET_REV="${REQUESTED_REV}"
+          if [ -z "${TARGET_REV}" ]; then
+            TARGET_REV="$(printf '%s' "${SERVICE_JSON}" | jq -r --arg cur "${CURRENT_REV}" '
+              (.status.traffic[]? | select(.tag == "prev-stable" and .revisionName != $cur) | .revisionName) // empty
+            ' | head -n1)"
+          fi
+          if [ -z "${TARGET_REV}" ]; then
+            TARGET_REV="$(gcloud run revisions list \
+              --project="${GCP_PROJECT_ID}" \
+              --region="${GCP_REGION}" \
+              --service="${CLOUD_RUN_SERVICE}" \
+              --sort-by="~metadata.creationTimestamp" \
+              --format=json | jq -r --arg cur "${CURRENT_REV}" '
+                [.[] | select(
+                  .metadata.name != $cur and
+                  ([.status.conditions[]? | select(.type == "Ready") | .status][0] == "True")
+                ) | .metadata.name][0] // empty
+              ')"
+          fi
+
+          if [ -z "${TARGET_REV}" ]; then
+            echo "::error::No se encontró una revisión Ready anterior para ejecutar el rollback."
+            exit 1
+          fi
+          if [ "${TARGET_REV}" = "${CURRENT_REV}" ]; then
+            echo "::error::La revisión destino (${TARGET_REV}) ya está recibiendo el 100% del tráfico."
+            exit 1
+          fi
+
+          TARGET_READY="$(gcloud run revisions describe "${TARGET_REV}" \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}" \
+            --format=json | jq -r '[.status.conditions[]? | select(.type == "Ready") | .status][0] // empty')"
+          if [ "${TARGET_READY}" != "True" ]; then
+            echo "::error::La revisión destino ${TARGET_REV} no está en estado Ready (${TARGET_READY})."
+            exit 1
+          fi
+
+          echo "Revirtiendo tráfico: ${CURRENT_REV} -> ${TARGET_REV}"
+          gcloud run services update-traffic "${CLOUD_RUN_SERVICE}" \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}" \
+            --to-revisions="${TARGET_REV}=100" \
+            --update-tags="prev-stable=${CURRENT_REV}" \
+            --quiet
+
+          ME_CODE="$(curl -sS -o /tmp/rollback_me.json -w '%{http_code}' --max-time 20 "${SERVICE_URL}/api/auth/me")"
+          if [ "${ME_CODE}" != "200" ] || ! jq -e '(.persistenceBlocked != true) and (.hasAnyUsers == true)' /tmp/rollback_me.json > /dev/null; then
+            echo "::error::Verificación posterior al rollback falló (HTTP ${ME_CODE}). Revisá Cloud Run de inmediato."
+            exit 1
+          fi
+
+          {
+            echo "### Rollback completado en Arpilar Planner"
+            echo ""
+            echo "- **Revisión anterior:** \`${CURRENT_REV}\`"
+            echo "- **Revisión restaurada (100% tráfico):** \`${TARGET_REV}\`"
+            echo "- **Verificación /api/auth/me:** HTTP \`${ME_CODE}\` OK"
+          } >> "${GITHUB_STEP_SUMMARY}"

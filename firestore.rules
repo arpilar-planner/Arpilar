@@ -1,0 +1,476 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny global catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Global Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'dherreroanzorena@udesa.edu.ar' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function getEvent(eventId) {
+      return get(/databases/$(database)/documents/events/$(eventId)).data;
+    }
+
+    function isEventMemberData(ev) {
+      return isVerified() && (
+        ev.plannerId == request.auth.uid ||
+        (ev.coupleUserIds is list && ev.coupleUserIds.hasAny([request.auth.uid]))
+      );
+    }
+
+    function isEventPlannerData(ev) {
+      return isVerified() && ev.plannerId == request.auth.uid;
+    }
+
+    function isEventActive(ev) {
+      return ev.status == 'en_proceso';
+    }
+
+    // --- Entity Validation Blueprints (Anti-Update-Gap) ---
+    function isValidUserPublic(data) {
+      return data.keys().hasAll(['uid', 'username', 'role', 'displayName', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'role', 'displayName', 'plannerColor', 'active', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 50
+        && data.role in ['admin', 'planner', 'couple']
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('plannerColor' in data) || (data.plannerColor is string && data.plannerColor.size() <= 32))
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return data.keys().hasAll(['uid', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'phone', 'updatedAt'])
+        && isValidId(data.uid)
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVenue(data) {
+      return data.keys().hasAll(['id', 'name', 'color', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'areas', 'locationText', 'color', 'active', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && (!('areas' in data) || (data.areas is list && data.areas.size() <= 10 && (data.areas.size() == 0 || data.areas[0] is string)))
+        && (!('locationText' in data) || (data.locationText is string && data.locationText.size() <= 300))
+        && data.color is string && data.color.size() >= 4 && data.color.size() <= 32
+        && data.active is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEvent(data) {
+      return data.keys().hasAll(['id', 'code', 'name', 'eventType', 'startAt', 'status', 'revision', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'code', 'name', 'partner1Name', 'partner2Name', 'eventType', 'customEventType',
+          'startAt', 'endAt', 'venueId', 'venueName', 'venueArea', 'locationText', 'expectedGuests',
+          'plannerId', 'plannerName', 'plannerColor', 'assignedByName', 'salesExecutive',
+          'coupleUserIds', 'status', 'revision', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.code is string && data.code.size() >= 4 && data.code.size() <= 20
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && (!('partner1Name' in data) || (data.partner1Name is string && data.partner1Name.size() <= 100))
+        && (!('partner2Name' in data) || (data.partner2Name is string && data.partner2Name.size() <= 100))
+        && data.eventType in ['casamiento', 'corporativo', 'xv', 'cumpleanos', 'personalizado']
+        && (!('customEventType' in data) || (data.customEventType is string && data.customEventType.size() <= 120))
+        && data.startAt is string && data.startAt.size() >= 10 && data.startAt.size() <= 64
+        && (!('endAt' in data) || (data.endAt is string && data.endAt.size() <= 64))
+        && (!('venueId' in data) || (data.venueId is string && data.venueId.size() <= 128))
+        && (!('venueName' in data) || (data.venueName is string && data.venueName.size() <= 120))
+        && (!('venueArea' in data) || (data.venueArea is string && data.venueArea.size() <= 80))
+        && (!('locationText' in data) || (data.locationText is string && data.locationText.size() <= 300))
+        && (!('expectedGuests' in data) || (data.expectedGuests is int && data.expectedGuests >= 0 && data.expectedGuests <= 10000))
+        && (!('plannerId' in data) || (data.plannerId is string && data.plannerId.size() <= 128))
+        && (!('plannerName' in data) || (data.plannerName is string && data.plannerName.size() <= 120))
+        && (!('plannerColor' in data) || (data.plannerColor is string && data.plannerColor.size() <= 32))
+        && (!('assignedByName' in data) || (data.assignedByName is string && data.assignedByName.size() <= 120))
+        && (!('salesExecutive' in data) || (data.salesExecutive is string && data.salesExecutive.size() <= 120))
+        && (!('coupleUserIds' in data) || (data.coupleUserIds is list && data.coupleUserIds.size() <= 5 && (data.coupleUserIds.size() == 0 || data.coupleUserIds[0] is string)))
+        && data.status in ['en_proceso', 'finalizado']
+        && data.revision is int && data.revision >= 1
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGuest(data, eventId) {
+      return data.keys().hasAll(['id', 'eventId', 'lastName', 'firstName', 'isOriginalList', 'isCompanion', 'rsvpStatus', 'diet', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'eventId', 'lastName', 'firstName', 'familyGroup', 'isOriginalList', 'isCompanion',
+          'primaryGuestId', 'primaryGuestName', 'companionRelation', 'companionRelationOther',
+          'rsvpStatus', 'diet', 'celiacMode', 'dietOther', 'email', 'comment', 'tableId', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.eventId == eventId
+        && data.lastName is string && data.lastName.size() >= 1 && data.lastName.size() <= 150
+        && data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 150
+        && (!('familyGroup' in data) || (data.familyGroup is string && data.familyGroup.size() <= 120))
+        && data.isOriginalList is bool
+        && data.isCompanion is bool
+        && (!('primaryGuestId' in data) || (data.primaryGuestId is string && data.primaryGuestId.size() <= 128))
+        && (!('primaryGuestName' in data) || (data.primaryGuestName is string && data.primaryGuestName.size() <= 200))
+        && (!('companionRelation' in data) || (data.companionRelation is string && data.companionRelation.size() <= 100))
+        && (!('companionRelationOther' in data) || (data.companionRelationOther is string && data.companionRelationOther.size() <= 100))
+        && data.rsvpStatus in ['pending', 'confirmed', 'declined']
+        && data.diet in ['none', 'celiac', 'vegetarian', 'vegan', 'other']
+        && (!('celiacMode' in data) || data.celiacMode in ['', 'sealed', 'adapted'])
+        && (!('dietOther' in data) || (data.dietOther is string && data.dietOther.size() <= 250))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200))
+        && (!('comment' in data) || (data.comment is string && data.comment.size() <= 2000))
+        && (!('tableId' in data) || (data.tableId is string && data.tableId.size() <= 128))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRsvpSubmission(data, eventId) {
+      return data.keys().hasAll(['id', 'eventId', 'primaryLastName', 'primaryFirstName', 'attending', 'totalPeople', 'submittedAt'])
+        && data.keys().hasOnly(['id', 'eventId', 'primaryLastName', 'primaryFirstName', 'attending', 'totalPeople', 'submittedAt'])
+        && isValidId(data.id)
+        && data.eventId == eventId
+        && data.primaryLastName is string && data.primaryLastName.size() >= 1 && data.primaryLastName.size() <= 150
+        && data.primaryFirstName is string && data.primaryFirstName.size() >= 1 && data.primaryFirstName.size() <= 150
+        && data.attending is bool
+        && data.totalPeople is int && data.totalPeople >= 1 && data.totalPeople <= 51
+        && data.submittedAt is timestamp;
+    }
+
+    function isValidTable(data, eventId) {
+      return data.keys().hasAll(['id', 'eventId', 'name', 'sizeType', 'capacity', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'eventId', 'name', 'sizeType', 'capacity', 'updatedAt'])
+        && isValidId(data.id)
+        && data.eventId == eventId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.sizeType in ['medium', 'large']
+        && data.capacity is int && data.capacity >= 1 && data.capacity <= 50
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNote(data, eventId) {
+      return data.keys().hasAll(['id', 'eventId', 'section', 'content', 'authorId', 'authorName', 'authorRole', 'revision', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'eventId', 'section', 'content', 'authorId', 'authorName', 'authorRole', 'revision', 'updatedAt'])
+        && isValidId(data.id)
+        && data.eventId == eventId
+        && data.section in ['couple', 'planner']
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 8000
+        && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120
+        && data.authorRole in ['admin', 'planner', 'couple']
+        && data.revision is int && data.revision >= 1
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data, eventId) {
+      return data.keys().hasAll(['id', 'eventId', 'title', 'assignee', 'completed', 'createdBy', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'eventId', 'title', 'description', 'assignee', 'completed', 'dueDate', 'dueTime', 'linkUrl', 'sourceNoteId', 'createdBy', 'updatedAt'])
+        && isValidId(data.id)
+        && data.eventId == eventId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && (!('description' in data) || (data.description is string && data.description.size() <= 2000))
+        && data.assignee in ['couple', 'planner']
+        && data.completed is bool
+        && (!('dueDate' in data) || (data.dueDate is string && data.dueDate.size() <= 40))
+        && (!('dueTime' in data) || (data.dueTime is string && data.dueTime.size() <= 20))
+        && (!('linkUrl' in data) || (data.linkUrl is string && data.linkUrl.size() <= 500))
+        && (!('sourceNoteId' in data) || (data.sourceNoteId is string && data.sourceNoteId.size() <= 128))
+        && isValidId(data.createdBy)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCalendarEntry(data, eventId) {
+      return data.keys().hasAll(['id', 'eventId', 'entryType', 'title', 'startAt', 'allDay', 'participants', 'createdBy', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'eventId', 'entryType', 'title', 'startAt', 'endAt', 'allDay', 'meetingUrl', 'locationText', 'participants', 'createdBy', 'updatedAt'])
+        && isValidId(data.id)
+        && data.eventId == eventId
+        && data.entryType in ['reunion', 'visita', 'degustacion', 'otro']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.startAt is string && data.startAt.size() >= 10 && data.startAt.size() <= 64
+        && (!('endAt' in data) || (data.endAt is string && data.endAt.size() <= 64))
+        && data.allDay is bool
+        && (!('meetingUrl' in data) || (data.meetingUrl is string && data.meetingUrl.size() <= 500))
+        && (!('locationText' in data) || (data.locationText is string && data.locationText.size() <= 300))
+        && data.participants in ['couple', 'planner', 'both']
+        && isValidId(data.createdBy)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVendor(data) {
+      return data.keys().hasAll(['id', 'name', 'category', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'category', 'subcategory', 'description', 'websiteUrl', 'instagramHandle', 'phone', 'email', 'imageUrl', 'active', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 150
+        && data.category in ['catering', 'barra', 'djs', 'foto_video', 'ambientadoras', 'extras']
+        && (!('subcategory' in data) || (data.subcategory is string && data.subcategory.size() <= 80))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 600))
+        && (!('websiteUrl' in data) || (data.websiteUrl is string && data.websiteUrl.size() <= 400))
+        && (!('instagramHandle' in data) || (data.instagramHandle is string && data.instagramHandle.size() <= 120))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 80))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 600))
+        && data.active is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEventVendor(data, eventId) {
+      return data.keys().hasAll(['id', 'eventId', 'name', 'category', 'status', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'eventId', 'vendorId', 'name', 'category', 'status', 'notes', 'updatedAt'])
+        && isValidId(data.id)
+        && data.eventId == eventId
+        && (!('vendorId' in data) || (data.vendorId is string && data.vendorId.size() <= 128))
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 150
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.status in ['seleccionado', 'contratado', 'confirmado']
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['id', 'recipientUid', 'eventId', 'title', 'read', 'createdAt'])
+        && data.keys().hasOnly(['id', 'recipientUid', 'eventId', 'title', 'body', 'targetSection', 'read', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.recipientUid)
+        && isValidId(data.eventId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && (!('body' in data) || (data.body is string && data.body.size() <= 500))
+        && (!('targetSection' in data) || (data.targetSection is string && data.targetSection.size() <= 60))
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    match /test/connection {
+      allow get: if true;
+    }
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list, write: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isVerified() && isValidUserPublic(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isAdmin() || (isOwner(userId) && incoming().role == 'couple'));
+      allow update: if isValidId(userId) && isVerified() && isValidUserPublic(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isValidId(userId) && isValidId(docId) && isVerified() && isValidUserPrivate(incoming())
+          && incoming().uid == userId
+          && incoming().updatedAt == request.time
+          && (isOwner(userId) || isAdmin());
+        allow update: if isValidId(userId) && isValidId(docId) && isVerified() && isValidUserPrivate(incoming())
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && (isOwner(userId) || isAdmin());
+        allow delete: if isValidId(userId) && isValidId(docId) && isAdmin();
+      }
+    }
+
+    match /venues/{venueId} {
+      allow get: if isValidId(venueId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(venueId) && isAdmin() && isValidVenue(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(venueId) && isAdmin() && isValidVenue(incoming()) && incoming().id == existing().id && incoming().updatedAt == request.time;
+      allow delete: if isValidId(venueId) && isAdmin();
+    }
+
+    match /vendors/{vendorId} {
+      allow get: if isValidId(vendorId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(vendorId) && isAdmin() && isValidVendor(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(vendorId) && isAdmin() && isValidVendor(incoming()) && incoming().id == existing().id && incoming().updatedAt == request.time;
+      allow delete: if isValidId(vendorId) && isAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isVerified() && (existing().recipientUid == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.recipientUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(notificationId) && isVerified() && isValidNotification(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if isValidId(notificationId) && isVerified() && isValidNotification(incoming())
+        && incoming().recipientUid == existing().recipientUid
+        && incoming().eventId == existing().eventId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (existing().recipientUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['read']))
+        );
+      allow delete: if isValidId(notificationId) && isAdmin();
+    }
+
+    match /events/{eventId} {
+      allow get: if isValidId(eventId) && (isAdmin() || isEventMemberData(existing()));
+      allow list: if isAdmin() || (isVerified() && (resource.data.plannerId == request.auth.uid || resource.data.coupleUserIds.hasAny([request.auth.uid])));
+      allow create: if isValidId(eventId) && isAdmin() && isValidEvent(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(eventId) && isVerified() && isValidEvent(incoming())
+        && incoming().id == existing().id
+        && incoming().code == existing().code
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isEventPlannerData(existing()) && isEventActive(existing())
+            && incoming().status == existing().status
+            && incoming().plannerId == existing().plannerId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'startAt', 'endAt', 'expectedGuests', 'revision', 'updatedAt']))
+        );
+      allow delete: if isValidId(eventId) && isAdmin();
+
+      match /guests/{guestId} {
+        allow get: if isValidId(eventId) && isValidId(guestId) && (isAdmin() || isEventMemberData(getEvent(eventId)));
+        allow list: if isAdmin() || isEventMemberData(getEvent(eventId));
+        allow create: if isValidId(eventId) && isValidId(guestId) && isValidGuest(incoming(), eventId)
+          && incoming().updatedAt == request.time
+          && (isAdmin() || (isEventPlannerData(getEvent(eventId)) && isEventActive(getEvent(eventId))));
+        allow update: if isValidId(eventId) && isValidId(guestId) && isValidGuest(incoming(), eventId)
+          && incoming().id == existing().id
+          && incoming().eventId == existing().eventId
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            (isEventPlannerData(getEvent(eventId)) && isEventActive(getEvent(eventId))) ||
+            (isEventMemberData(getEvent(eventId)) && isEventActive(getEvent(eventId))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['tableId', 'updatedAt']))
+          );
+        allow delete: if isValidId(eventId) && isValidId(guestId)
+          && (isAdmin() || (isEventPlannerData(getEvent(eventId)) && isEventActive(getEvent(eventId))));
+      }
+
+      match /rsvp_submissions/{submissionId} {
+        allow get, list: if isAdmin() || isEventMemberData(getEvent(eventId));
+        allow create: if isValidId(eventId) && isValidId(submissionId)
+          && exists(/databases/$(database)/documents/events/$(eventId))
+          && isValidRsvpSubmission(incoming(), eventId)
+          && incoming().submittedAt == request.time;
+        allow update, delete: if false;
+      }
+
+      match /tables/{tableId} {
+        allow get: if isValidId(eventId) && isValidId(tableId) && (isAdmin() || isEventMemberData(getEvent(eventId)));
+        allow list: if isAdmin() || isEventMemberData(getEvent(eventId));
+        allow create, update: if isValidId(eventId) && isValidId(tableId) && isValidTable(incoming(), eventId)
+          && incoming().updatedAt == request.time
+          && (isAdmin() || (isEventMemberData(getEvent(eventId)) && isEventActive(getEvent(eventId))));
+        allow delete: if isValidId(eventId) && isValidId(tableId)
+          && (isAdmin() || (isEventMemberData(getEvent(eventId)) && isEventActive(getEvent(eventId))));
+      }
+
+      match /notes/{noteId} {
+        allow get: if isValidId(eventId) && isValidId(noteId) && (isAdmin() || isEventMemberData(getEvent(eventId)));
+        allow list: if isAdmin() || isEventMemberData(getEvent(eventId));
+        allow create: if isValidId(eventId) && isValidId(noteId) && isValidNote(incoming(), eventId)
+          && incoming().authorId == request.auth.uid
+          && incoming().updatedAt == request.time
+          && (isAdmin() || (isEventMemberData(getEvent(eventId)) && isEventActive(getEvent(eventId))));
+        allow update: if isValidId(eventId) && isValidId(noteId) && isValidNote(incoming(), eventId)
+          && incoming().id == existing().id
+          && incoming().eventId == existing().eventId
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            (isEventMemberData(getEvent(eventId)) && isEventActive(getEvent(eventId)) && existing().authorId == request.auth.uid)
+          );
+        allow delete: if isValidId(eventId) && isValidId(noteId) && isAdmin();
+      }
+
+      match /tasks/{taskId} {
+        allow get: if isValidId(eventId) && isValidId(taskId) && (isAdmin() || isEventMemberData(getEvent(eventId)));
+        allow list: if isAdmin() || isEventMemberData(getEvent(eventId));
+        allow create: if isValidId(eventId) && isValidId(taskId) && isValidTask(incoming(), eventId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().updatedAt == request.time
+          && (isAdmin() || (isEventMemberData(getEvent(eventId)) && isEventActive(getEvent(eventId))));
+        allow update: if isValidId(eventId) && isValidId(taskId) && isValidTask(incoming(), eventId)
+          && incoming().id == existing().id
+          && incoming().eventId == existing().eventId
+          && incoming().createdBy == existing().createdBy
+          && incoming().updatedAt == request.time
+          && (isAdmin() || (isEventMemberData(getEvent(eventId)) && isEventActive(getEvent(eventId))));
+        allow delete: if isValidId(eventId) && isValidId(taskId)
+          && (isAdmin() || (isEventMemberData(getEvent(eventId)) && isEventActive(getEvent(eventId))));
+      }
+
+      match /calendar_entries/{entryId} {
+        allow get: if isValidId(eventId) && isValidId(entryId) && (isAdmin() || isEventMemberData(getEvent(eventId)));
+        allow list: if isAdmin() || isEventMemberData(getEvent(eventId));
+        allow create: if isValidId(eventId) && isValidId(entryId) && isValidCalendarEntry(incoming(), eventId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().updatedAt == request.time
+          && (isAdmin() || (isEventPlannerData(getEvent(eventId)) && isEventActive(getEvent(eventId))));
+        allow update: if isValidId(eventId) && isValidId(entryId) && isValidCalendarEntry(incoming(), eventId)
+          && incoming().id == existing().id
+          && incoming().eventId == existing().eventId
+          && incoming().createdBy == existing().createdBy
+          && incoming().updatedAt == request.time
+          && (isAdmin() || (isEventPlannerData(getEvent(eventId)) && isEventActive(getEvent(eventId))));
+        allow delete: if isValidId(eventId) && isValidId(entryId)
+          && (isAdmin() || (isEventPlannerData(getEvent(eventId)) && isEventActive(getEvent(eventId))));
+      }
+
+      match /event_vendors/{eventVendorId} {
+        allow get: if isValidId(eventId) && isValidId(eventVendorId) && (isAdmin() || isEventMemberData(getEvent(eventId)));
+        allow list: if isAdmin() || isEventMemberData(getEvent(eventId));
+        allow create, update: if isValidId(eventId) && isValidId(eventVendorId) && isValidEventVendor(incoming(), eventId)
+          && incoming().updatedAt == request.time
+          && (isAdmin() || (isEventPlannerData(getEvent(eventId)) && isEventActive(getEvent(eventId))));
+        allow delete: if isValidId(eventId) && isValidId(eventVendorId)
+          && (isAdmin() || (isEventPlannerData(getEvent(eventId)) && isEventActive(getEvent(eventId))));
+      }
+    }
+  }
+}

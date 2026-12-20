@@ -1,0 +1,218 @@
+name: Verify Only (No GCP / No Deploy)
+
+on:
+  workflow_dispatch:
+
+# Evita corridas simultáneas sobre la misma rama (sin bloquear el workflow de producción)
+concurrency:
+  group: verify-only-${{ github.ref }}
+  cancel-in-progress: true
+
+# Permisos estrictamente de solo lectura: sin id-token (OIDC) ni acceso a Google Cloud
+permissions:
+  contents: read
+
+jobs:
+  # ===========================================================================
+  # 1. Verificaciones de código, compilación, persistencia y PostgreSQL 16
+  #    Usa exclusivamente PostgreSQL 16 temporal en 127.0.0.1 — nunca producción.
+  # ===========================================================================
+  verify-code-and-persistence:
+    name: TypeScript, Build & Persistence Tests (Isolated PG 16)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: arpilar_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_local_test_password_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d arpilar_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies (frozen bun.lock)
+        run: bun install --frozen-lockfile
+
+      - name: TypeScript check (tsc --noEmit)
+        run: bun run lint
+
+      - name: Production frontend build (vite build)
+        run: bun run build
+
+      - name: Verify Node.js 22 native TypeScript strip-only compatibility
+        run: |
+          node --input-type=module -e "
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import { stripTypeScriptTypes } from 'node:module';
+          const files = ['server.ts', 'src/lib/phases.ts'];
+          function walk(dir) {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) walk(full);
+              else if (/\.ts$/.test(entry.name)) files.push(full);
+            }
+          }
+          walk('server');
+          let errors = 0;
+          for (const f of files) {
+            try {
+              stripTypeScriptTypes(fs.readFileSync(f, 'utf8'), { mode: 'strip', sourceUrl: f });
+            } catch (err) {
+              errors++;
+              console.error('STRIP_FAIL:', f, err.code, err.message);
+            }
+          }
+          console.log('STRIP_CHECK_DONE total=' + files.length + ' errors=' + errors);
+          process.exit(errors > 0 ? 1 : 0);
+          "
+
+      - name: Run isolated persistence & guard tests
+        run: ./node_modules/.bin/tsx scripts/test-persistence.mjs
+
+      - name: Run two-consecutive-republish simulation test
+        run: ./node_modules/.bin/tsx scripts/test-republish-simulation.ts
+
+      - name: Run real API persistence & concurrency tests
+        run: ./node_modules/.bin/tsx scripts/test-api-persistence.ts
+
+      - name: Run real PostgreSQL 16 integration tests (isolated CI container)
+        env:
+          PG_TEST_HOST: 127.0.0.1
+          PG_TEST_PORT: '5432'
+          PG_TEST_DB: arpilar_test
+          PG_TEST_ADMIN_USER: postgres
+          PG_TEST_ADMIN_PASSWORD: ci_local_test_password_only
+        run: ./node_modules/.bin/tsx scripts/test-postgres-integration.ts
+
+  # ===========================================================================
+  # 2. Construcción local de imagen Docker + prueba de arranque y fail-closed
+  #    Sin login en registry, sin push, sin autenticación en GCP y sin deploy.
+  # ===========================================================================
+  verify-docker-image:
+    name: Build Docker Image & Verify Fail-Closed Boot
+    needs: [verify-code-and-persistence]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Dockerfile is present
+        run: |
+          if [ ! -f Dockerfile ]; then
+            echo "::error::No se encontró 'Dockerfile' en la raíz del repositorio. Si importaste desde ZIP, renombrá 'Dockerfile.txt' a 'Dockerfile'."
+            exit 1
+          fi
+
+      - name: Build Docker image locally (no push)
+        run: docker build --tag arpilar-planner:verify-only .
+
+      - name: Start container simulating Cloud Run WITHOUT production credentials
+        run: |
+          set -euo pipefail
+          docker run -d \
+            --name arpilar-verify-failclosed \
+            -p 127.0.0.1:3000:3000 \
+            -e K_SERVICE=arpilar-planner-verify-only \
+            -e PORT=3000 \
+            arpilar-planner:verify-only
+
+          READY="false"
+          for attempt in $(seq 1 15); do
+            CODE="$(curl -sS -o /tmp/verify_root.html -w '%{http_code}' --max-time 5 http://127.0.0.1:3000/ || echo "000")"
+            echo "Intento ${attempt}/15 -> GET / HTTP ${CODE}"
+            if [ "${CODE}" = "200" ]; then
+              READY="true"
+              break
+            fi
+            sleep 2
+          done
+
+          if [ "${READY}" != "true" ]; then
+            echo "::error::El contenedor Docker no respondió HTTP 200 en GET / dentro del tiempo esperado."
+            exit 1
+          fi
+
+      - name: Verify fail-closed persistence block and container hardening
+        run: |
+          set -euo pipefail
+
+          # 1. Confirmar que GET / sirvió contenido real del build compilado
+          ROOT_BYTES="$(wc -c < /tmp/verify_root.html)"
+          if [ "${ROOT_BYTES}" -lt 200 ]; then
+            echo "::error::GET / devolvió un HTML inesperadamente pequeño (${ROOT_BYTES} bytes)."
+            exit 1
+          fi
+
+          # 2. Confirmar que /api/auth/me queda bloqueado con HTTP 503 sin credenciales
+          ME_CODE="$(curl -sS -o /tmp/verify_me.json -w '%{http_code}' --max-time 10 http://127.0.0.1:3000/api/auth/me)"
+          echo "GET /api/auth/me -> HTTP ${ME_CODE}"
+          cat /tmp/verify_me.json
+          echo ""
+          if [ "${ME_CODE}" != "503" ]; then
+            echo "::error::Se esperaba HTTP 503 (fail-closed) en /api/auth/me sin credenciales, se recibió ${ME_CODE}."
+            exit 1
+          fi
+          jq -e '(.persistenceBlocked == true) and (.maintenanceMode == true) and (.code == "PERSISTENCE_CONFIG_ERROR")' /tmp/verify_me.json > /dev/null
+
+          # 3. Confirmar que rutas API de datos también quedan bloqueadas con HTTP 503
+          EVENTS_CODE="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 http://127.0.0.1:3000/api/events)"
+          echo "GET /api/events -> HTTP ${EVENTS_CODE}"
+          if [ "${EVENTS_CODE}" != "503" ]; then
+            echo "::error::Se esperaba HTTP 503 (fail-closed) en /api/events sin credenciales, se recibió ${EVENTS_CODE}."
+            exit 1
+          fi
+
+          # 4. Confirmar ejecución como usuario no root y ausencia de secretos/SQLite locales
+          UID_NUM="$(docker exec arpilar-verify-failclosed id -u)"
+          if [ "${UID_NUM}" = "0" ]; then
+            echo "::error::El contenedor no debería ejecutarse como root (UID=${UID_NUM})."
+            exit 1
+          fi
+          echo "Container UID=${UID_NUM} (non-root OK)"
+
+          docker exec arpilar-verify-failclosed sh -c '
+            test ! -e /app/.env &&
+            test ! -e /app/ARPILAR_DATA &&
+            test ! -e /app/data
+          '
+          echo "Sin .env, ARPILAR_DATA ni data/ en la imagen runtime (OK)."
+
+      - name: Show container logs on failure
+        if: failure()
+        run: docker logs arpilar-verify-failclosed || true
+
+      - name: Cleanup temporary container
+        if: always()
+        run: docker rm -f arpilar-verify-failclosed || true
+
+      - name: Write verification summary
+        if: always()
+        run: |
+          {
+            echo "### Verificación aislada de Arpilar Planner (Sin GCP / Sin Deploy)"
+            echo ""
+            echo "- **Rama / Commit:** \`${GITHUB_REF_NAME}\` / \`${GITHUB_SHA}\`"
+            echo "- **Autenticación GCP:** Ninguna (solo lectura del repositorio)"
+            echo "- **Publicación / Despliegue:** Ninguno (imagen construida solo localmente)"
+            echo "- **Pruebas ejecutadas:** TypeScript (\`tsc --noEmit\`), \`vite build\`, compatibilidad Node 22 *strip-only*, \`test-persistence.mjs\`, \`test-republish-simulation.ts\`, \`test-api-persistence.ts\`, \`test-postgres-integration.ts\` (PG 16 aislado), \`docker build\` y arranque *fail-closed* sin credenciales."
+          } >> "${GITHUB_STEP_SUMMARY}"

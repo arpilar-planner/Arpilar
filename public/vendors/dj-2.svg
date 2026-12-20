@@ -1,0 +1,12 @@
+<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 600'>
+  <defs>
+    <linearGradient id='g' x1='0' y1='0' x2='1' y2='1'>
+      <stop offset='0%' stop-color='#F0ECE5'/>
+      <stop offset='100%' stop-color='#DDD6CA'/>
+    </linearGradient>
+  </defs>
+  <rect width='600' height='600' fill='url(#g)'/>
+  <rect x='36' y='36' width='528' height='528' fill='none' stroke='#4E5B49' stroke-opacity='0.22' stroke-width='2'/>
+  <path d='M165 340v-90m45 90V210m45 130v-65m45 65V185m45 155v-95m45 95V235m45 105v-55' stroke='#6B7B65' stroke-width='8' stroke-linecap='round'/>
+  <text x='300' y='510' text-anchor='middle' font-family='Georgia, serif' font-size='24' letter-spacing='3' fill='#4E5B49' opacity='0.85'>TÉCNICA &amp; PISTA</text>
+</svg>

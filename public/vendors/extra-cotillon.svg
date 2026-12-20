@@ -1,0 +1,12 @@
+<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 600'>
+  <defs>
+    <linearGradient id='g' x1='0' y1='0' x2='1' y2='1'>
+      <stop offset='0%' stop-color='#F3EFE8'/>
+      <stop offset='100%' stop-color='#E6DFD5'/>
+    </linearGradient>
+  </defs>
+  <rect width='600' height='600' fill='url(#g)'/>
+  <rect x='36' y='36' width='528' height='528' fill='none' stroke='#4F5D4A' stroke-opacity='0.22' stroke-width='2'/>
+  <path d='M300 175l22 65h68l-55 40 21 65-56-40-56 40 21-65-55-40h68z' fill='none' stroke='#6B7B65' stroke-width='4' stroke-linejoin='round'/>
+  <text x='300' y='510' text-anchor='middle' font-family='Georgia, serif' font-size='24' letter-spacing='3' fill='#4F5D4A' opacity='0.85'>COTILLÓN</text>
+</svg>

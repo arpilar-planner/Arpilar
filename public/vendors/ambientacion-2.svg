@@ -1,0 +1,12 @@
+<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 600'>
+  <defs>
+    <linearGradient id='g' x1='0' y1='0' x2='1' y2='1'>
+      <stop offset='0%' stop-color='#EFEBE3'/>
+      <stop offset='100%' stop-color='#DFD7CA'/>
+    </linearGradient>
+  </defs>
+  <rect width='600' height='600' fill='url(#g)'/>
+  <rect x='36' y='36' width='528' height='528' fill='none' stroke='#5C5852' stroke-opacity='0.22' stroke-width='2'/>
+  <rect x='170' y='210' width='260' height='190' rx='6' fill='none' stroke='#6B7B65' stroke-width='3.5'/><path d='M220 400v-90m80 90V260m80 140v-70' stroke='#8C7A6B' stroke-width='4' stroke-linecap='round'/><circle cx='220' cy='295' r='10' fill='#6B7B65'/><circle cx='300' cy='245' r='12' fill='#6B7B65'/><circle cx='380' cy='315' r='10' fill='#6B7B65'/>
+  <text x='300' y='510' text-anchor='middle' font-family='Georgia, serif' font-size='24' letter-spacing='3' fill='#5C5852' opacity='0.85'>LINO &amp; OLIVA</text>
+</svg>

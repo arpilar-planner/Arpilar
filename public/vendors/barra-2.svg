@@ -1,0 +1,12 @@
+<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 600'>
+  <defs>
+    <linearGradient id='g' x1='0' y1='0' x2='1' y2='1'>
+      <stop offset='0%' stop-color='#EFECE6'/>
+      <stop offset='100%' stop-color='#DFD8CC'/>
+    </linearGradient>
+  </defs>
+  <rect width='600' height='600' fill='url(#g)'/>
+  <rect x='36' y='36' width='528' height='528' fill='none' stroke='#4A4742' stroke-opacity='0.22' stroke-width='2'/>
+  <rect x='235' y='195' width='130' height='195' rx='10' fill='none' stroke='#5C5852' stroke-width='4'/><path d='M235 280h130' stroke='#6B7B65' stroke-width='3'/><circle cx='285' cy='325' r='14' fill='none' stroke='#6B7B65' stroke-width='3'/><circle cx='322' cy='345' r='10' fill='none' stroke='#6B7B65' stroke-width='3'/>
+  <text x='300' y='510' text-anchor='middle' font-family='Georgia, serif' font-size='24' letter-spacing='3' fill='#4A4742' opacity='0.85'>BARRA MÓVIL</text>
+</svg>

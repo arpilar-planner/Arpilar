@@ -1,0 +1,40 @@
+# Dependencias y compilaciones locales
+node_modules/
+dist/
+build/
+coverage/
+
+# Control de versiones y CI
+.git/
+.github/
+.aistudio/
+
+# Secretos y variables de entorno (NUNCA incluir en la imagen)
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.json.key
+service-account*.json
+credentials*.json
+
+# Bases locales, respaldos y datos de prueba
+data/
+ARPILAR_DATA/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Adjuntos internos de AI Studio
+public/assets/aistudio/
+
+# Pruebas, documentación y logs
+scripts/
+docs/
+*.log
+*.md
+.DS_Store
