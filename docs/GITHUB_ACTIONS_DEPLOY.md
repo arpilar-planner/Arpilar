@@ -11,7 +11,7 @@ Esta guía documenta la configuración única en Google Cloud y GitHub para publ
 - `.github/workflows/deploy-prod.yml`: flujo manual (`workflow_dispatch`) exclusivo de la rama `main` con:
   - Verificación de TypeScript (`bun run lint`), compilación (`bun run build`) y **todas** las pruebas existentes (incluyendo integración real contra un PostgreSQL 16 efímero en `127.0.0.1:5432`).
   - Construcción de imagen Docker inmutable etiquetada por commit SHA y subida a Artifact Registry.
-  - Despliegue de una revisión **sin tráfico** (`--no-traffic --tag=candidate`) conservando la configuración existente mediante `--update-env-vars`, `--update-secrets`, `--add-cloudsql-instances` y `--service-account`.
+  - Despliegue de una revisión **sin tráfico** (`--no-traffic --tag=candidate`) con configuración explícita mediante `--set-env-vars`, `--set-secrets`, `--set-cloudsql-instances` y `--service-account`.
   - Validación real de PostgreSQL (`verifyRuntimeReadiness`) y Cloud Storage (`checkReadiness`) vía `/api/auth/me` y metadatos de revisión antes de mover el tráfico.
   - Transferencia de tráfico al 100% solo si todo aprueba, etiqueta `prev-stable` en la revisión anterior, smoke test en vivo y rollback automático si falla el smoke test posterior al cambio de tráfico.
   - Modo `action=rollback` manual para volver a la revisión anterior (o a una específica).
@@ -39,7 +39,7 @@ Confirmá que coincida con:
 - Secret Manager: `arpilar-sql-password:2`, `arpilar-session-secret:2`, `arpilar-invite-signing-secret:2`
 - Puerto: `3000`
 
-> Nota: como el workflow usa `--update-env-vars` y `--update-secrets`, cualquier otra variable o secreto ya presente en Cloud Run (por ejemplo `GEMINI_API_KEY` o `VITE_PUBLIC_APP_URL`) se conserva intacta.
+> La revisión reemplaza las variables y referencias anteriores. Antes de desplegar, verificá el inventario completo frente a la revisión funcional y las versiones de los tres secretos. Configurá la variable de entorno de GitHub production `GEMINI_SECRET_REF` con el nombre y versión numérica del secreto de Gemini en Secret Manager (por ejemplo `arpilar-gemini:3`). Nunca pegues el valor de la clave. La cuenta de ejecución necesita acceso al secreto. Si falta la referencia, la publicación se detiene. El asistente requiere una prueba independiente.
 
 ---
 

@@ -96,6 +96,11 @@ import {
   type ReminderRuleType,
 } from './server/scheduler.ts';
 import { buildXlsxBuffer, parseSpreadsheetBuffer } from './server/spreadsheets.ts';
+import {
+  askArpilarAssistant,
+  AssistantError,
+  isAssistantConfigured,
+} from './server/assistant.ts';
 
 // Initialization runs asynchronously inside startServer() so Cloud Run health checks bind port 3000 while DB/storage fail closed without SQLite/local fallback.
 
@@ -1986,8 +1991,263 @@ app.delete('/api/vendors/:id', requireAuth, requireAdmin, async (req: AuthedRequ
 });
 
 // =======================
+// APP SETTINGS JSON HELPERS (ZERO-DDL PERSISTENCE)
+// =======================
+async function readJsonAppSetting<T>(key: string, fallback: T): Promise<T> {
+  const row = await db
+    .prepare(`SELECT value FROM app_settings WHERE key = ?`)
+    .get<{ value: string }>(key);
+  if (!row || !row.value) return fallback;
+  try {
+    return JSON.parse(row.value) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+async function writeJsonAppSetting(key: string, value: unknown, updatedBy: string): Promise<void> {
+  const now = nowIso();
+  const serialized = JSON.stringify(value);
+  const cleanBy = (updatedBy || 'Sistema').trim().slice(0, 120);
+  await db
+    .prepare(
+      `INSERT INTO app_settings (key, value, updated_by, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
+    )
+    .run(key, serialized, cleanBy, now);
+}
+
+const VALID_EVENTS_TABLE_COLUMNS = new Set([
+  'name',
+  'clients',
+  'date',
+  'eventType',
+  'venue',
+  'guests',
+  'catering',
+  'menuType',
+  'ambientacion',
+  'dj',
+  'fotoVideo',
+  'otros',
+  'status',
+  'observations',
+]);
+
+app.get('/api/user/preferences', requireAuth, async (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const cols = await readJsonAppSetting<string[] | null>(`user_pref:events_table_cols:${userId}`, null);
+  const visibleCols = Array.isArray(cols)
+    ? cols.filter((c): c is string => typeof c === 'string' && VALID_EVENTS_TABLE_COLUMNS.has(c))
+    : undefined;
+  res.json({ eventsTableColumns: visibleCols });
+});
+
+app.put('/api/user/preferences', requireAuth, async (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const body = (req.body || {}) as { eventsTableColumns?: unknown };
+  if (body.eventsTableColumns !== undefined) {
+    if (!Array.isArray(body.eventsTableColumns)) {
+      res.status(400).json({ error: 'Preferencias de columnas inválidas.' });
+      return;
+    }
+    const cleaned = Array.from(
+      new Set(
+        body.eventsTableColumns.filter(
+          (c): c is string => typeof c === 'string' && VALID_EVENTS_TABLE_COLUMNS.has(c)
+        )
+      )
+    );
+    await writeJsonAppSetting(`user_pref:events_table_cols:${user.id}`, cleaned, user.displayName);
+    res.json({ ok: true, eventsTableColumns: cleaned });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+// =======================
+// ASISTENTE ARPILAR (READ-ONLY HELP WITH SERVER-SIDE GEMINI)
+// =======================
+app.get('/api/assistant/status', requireAuth, (_req: AuthedRequest, res) => {
+  res.json({ configured: isAssistantConfigured() });
+});
+
+app.post('/api/assistant/ask', requireAuth, async (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const body = (req.body || {}) as {
+    question?: unknown;
+    screenId?: unknown;
+    screenLabel?: unknown;
+  };
+  const question = typeof body.question === 'string' ? body.question : '';
+  const screenId = typeof body.screenId === 'string' ? body.screenId.slice(0, 80) : 'inicio';
+  const screenLabel = typeof body.screenLabel === 'string' ? body.screenLabel.slice(0, 120) : 'Inicio';
+
+  try {
+    const answer = await askArpilarAssistant({
+      userId: user.id,
+      question,
+      role: user.role,
+      isPlannerManager: Boolean(user.isPlannerManager),
+      screenId,
+      screenLabel,
+    });
+    res.json({ answer });
+  } catch (err) {
+    if (err instanceof AssistantError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({
+      error: 'El asistente no está disponible en este momento. Intentá nuevamente en unos minutos.',
+      code: 'ASSISTANT_UPSTREAM_ERROR',
+    });
+  }
+});
+
+// =======================
 // EVENTS & PANEO GENERAL
 // =======================
+async function enrichEventsForTable(
+  events: Record<string, unknown>[],
+  user: { id: string; role: string; isPlannerManager?: boolean }
+) {
+  if (events.length === 0) return events;
+  const accessibleIds = events
+    .filter((e) => Boolean(e.canAccessDetail))
+    .map((e) => String(e.id));
+  if (accessibleIds.length === 0) return events;
+
+  const placeholders = accessibleIds.map(() => '?').join(', ');
+  const vendorRows = await db
+    .prepare(
+      `SELECT ev.event_id, ev.name, ev.category, ev.catering_format, ev.planner_confirmed,
+              v.category AS catalog_category
+       FROM event_vendors ev
+       LEFT JOIN vendors v ON v.id = ev.vendor_id
+       WHERE ev.event_id IN (${placeholders}) AND ev.deleted_at IS NULL
+       ORDER BY ev.planner_confirmed DESC, ev.name ASC`
+    )
+    .all(...accessibleIds) as {
+      event_id: string;
+      name: string;
+      category: string;
+      catering_format: string;
+      planner_confirmed: number;
+      catalog_category: string | null;
+    }[];
+
+  const prodRows = await db
+    .prepare(
+      `SELECT event_id, general_comments
+       FROM event_production_sheets
+       WHERE event_id IN (${placeholders})`
+    )
+    .all(...accessibleIds) as {
+      event_id: string;
+      general_comments: string | null;
+    }[];
+
+  const vendorsByEvent = new Map<string, typeof vendorRows>();
+  for (const row of vendorRows) {
+    const list = vendorsByEvent.get(row.event_id) || [];
+    list.push(row);
+    vendorsByEvent.set(row.event_id, list);
+  }
+  const prodByEvent = new Map<string, (typeof prodRows)[number]>();
+  for (const row of prodRows) {
+    prodByEvent.set(row.event_id, row);
+  }
+
+  const isStaff = user.role !== 'couple';
+  const norm = (s: string) =>
+    s
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim();
+
+  return events.map((ev) => {
+    if (!ev.canAccessDetail) return ev;
+    const evId = String(ev.id);
+    const vList = vendorsByEvent.get(evId) || [];
+    const contracted = vList.filter((v) => Number(v.planner_confirmed) === 1);
+    const effectiveVendors = contracted;
+
+    const cateringNames: string[] = [];
+    const cateringFormats = new Set<string>();
+    const ambientacion: string[] = [];
+    const dj: string[] = [];
+    const fotoVideo: string[] = [];
+    const otros: string[] = [];
+
+    for (const v of effectiveVendors) {
+      const cat = norm(String(v.category || v.catalog_category || ''));
+      const vName = String(v.name || '').trim();
+      if (!vName) continue;
+      if (cat.includes('catering') || cat.includes('gastronomia')) {
+        cateringNames.push(vName);
+        if (v.catering_format === 'formal') cateringFormats.add('Formal');
+        else if (v.catering_format === 'coctel') cateringFormats.add('Cocktail');
+      } else if (cat.includes('ambient') || cat.includes('decor') || cat.includes('flor')) {
+        ambientacion.push(vName);
+      } else if (cat.includes('dj') || cat.includes('music') || cat.includes('sonido') || cat.includes('banda') || cat.includes('tecnic')) {
+        dj.push(vName);
+      } else if (cat.includes('foto') || cat.includes('video') || cat.includes('film')) {
+        fotoVideo.push(vName);
+      } else {
+        otros.push(vName);
+      }
+    }
+
+    const evFormatRaw = typeof ev.eventFormat === 'string' ? ev.eventFormat : '';
+    const fallbackFormat = evFormatRaw
+      ? /cocktail|c[oó]ctel/i.test(evFormatRaw)
+        ? 'Cocktail'
+        : /formal/i.test(evFormatRaw)
+        ? 'Formal'
+        : evFormatRaw.trim()
+      : '';
+
+    const menuType =
+      cateringFormats.size > 0
+        ? Array.from(cateringFormats).join(' / ')
+        : fallbackFormat;
+
+    const prod = prodByEvent.get(evId);
+    const execComments = typeof ev.executiveComments === 'string' ? ev.executiveComments.trim() : '';
+    const vendorsPlannerNotes = typeof ev.vendorsPlannerNotes === 'string' ? ev.vendorsPlannerNotes.trim() : '';
+    const prodGeneralComments = prod?.general_comments?.trim() || '';
+
+    const obsParts: string[] = [];
+    if (isStaff && execComments) {
+      obsParts.push(execComments);
+    }
+    if (isStaff && vendorsPlannerNotes) {
+      obsParts.push(vendorsPlannerNotes);
+    }
+    if (isStaff && prodGeneralComments) {
+      obsParts.push(prodGeneralComments);
+    }
+
+    return {
+      ...ev,
+      cateringSummary: {
+        names: cateringNames.join(', '),
+        menuType,
+      },
+      providersSummary: {
+        ambientacion: ambientacion.join(', '),
+        dj: dj.join(', '),
+        fotoVideo: fotoVideo.join(', '),
+        otros: otros.join(', '),
+      },
+      observationsSummary: isStaff ? obsParts.join(' · ') : '',
+    };
+  });
+}
+
 app.get('/api/events', requireAuth, async (req: AuthedRequest, res) => {
   await syncPastEventsStatus();
   const user = req.user!;
@@ -2003,7 +2263,8 @@ app.get('/api/events', requireAuth, async (req: AuthedRequest, res) => {
   } else {
     rows = await db.prepare(`SELECT * FROM events WHERE deleted_at IS NULL ORDER BY start_at ASC`).all() as Record<string, unknown>[];
   }
-  res.json(await Promise.all(rows.map((ev) => mapEventRow(ev, user))));
+  const mapped = await Promise.all(rows.map((ev) => mapEventRow(ev, user)));
+  res.json(await enrichEventsForTable(mapped as Record<string, unknown>[], user));
 });
 
 app.post('/api/events', requireAuth, requireStaff, async (req: AuthedRequest, res) => {
@@ -4889,8 +5150,27 @@ app.get('/api/events/:id/schedule', requireAuth, async (req: AuthedRequest, res)
     updated_at: string;
   }[];
 
+  const savedOrder = await readJsonAppSetting<string[]>(
+    `event_schedule_order:${req.params.id}`,
+    []
+  );
+  const orderMap = new Map<string, number>();
+  if (Array.isArray(savedOrder)) {
+    savedOrder.forEach((id, idx) => {
+      if (typeof id === 'string') orderMap.set(id, idx);
+    });
+  }
+  const sortedRows = [...rows].sort((a, b) => {
+    const ai = orderMap.has(a.id) ? orderMap.get(a.id)! : Number.MAX_SAFE_INTEGER;
+    const bi = orderMap.has(b.id) ? orderMap.get(b.id)! : Number.MAX_SAFE_INTEGER;
+    if (ai !== bi) return ai - bi;
+    const tCmp = String(a.start_time || '').localeCompare(String(b.start_time || ''));
+    if (tCmp !== 0) return tCmp;
+    return String(a.id).localeCompare(String(b.id));
+  });
+
   res.json(
-    rows.map((r) => ({
+    sortedRows.map((r) => ({
       id: r.id,
       eventId: r.event_id,
       startTime: r.start_time,
@@ -4903,6 +5183,28 @@ app.get('/api/events/:id/schedule', requireAuth, async (req: AuthedRequest, res)
       updatedAt: r.updated_at,
     }))
   );
+});
+
+app.put('/api/events/:id/schedule/order', requireAuth, requireStaff, async (req: AuthedRequest, res) => {
+  const access = await checkEventAccess(req.user!, req.params.id);
+  if (!access.allowed || !access.canEdit) {
+    res.status(403).json({ error: 'Solo administración, manager o la planner asignada pueden reordenar el timing.' });
+    return;
+  }
+  const body = (req.body || {}) as { orderedIds?: unknown };
+  if (!Array.isArray(body.orderedIds)) {
+    res.status(400).json({ error: 'Lista de orden inválida.' });
+    return;
+  }
+  const validRows = await db
+    .prepare(`SELECT id FROM event_schedule_items WHERE event_id = ? AND deleted_at IS NULL`)
+    .all(req.params.id) as { id: string }[];
+  const validSet = new Set(validRows.map((r) => r.id));
+  const cleaned = Array.from(
+    new Set(body.orderedIds.filter((id): id is string => typeof id === 'string' && validSet.has(id)))
+  );
+  await writeJsonAppSetting(`event_schedule_order:${req.params.id}`, cleaned, req.user!.displayName);
+  res.json({ ok: true, orderedIds: cleaned });
 });
 
 app.post('/api/events/:id/schedule', requireAuth, requireStaff, async (req: AuthedRequest, res) => {
@@ -5053,7 +5355,176 @@ app.delete('/api/events/:id/schedule/:itemId', requireAuth, requireStaff, async 
       actorName: req.user!.displayName,
     });
   });
+  const existingOrder = await readJsonAppSetting<string[]>(
+    `event_schedule_order:${req.params.id}`,
+    []
+  );
+  if (Array.isArray(existingOrder) && existingOrder.includes(req.params.itemId)) {
+    await writeJsonAppSetting(
+      `event_schedule_order:${req.params.id}`,
+      existingOrder.filter((id) => id !== req.params.itemId),
+      req.user!.displayName
+    );
+  }
   res.json({ ok: true });
+});
+
+// =======================
+// EVENT 2D LAYOUT PLAN (MOBILIARIO Y CROQUIS)
+// =======================
+interface StoredLayoutPlan {
+  templateId: string;
+  templateName: string;
+  canvasWidth: number;
+  canvasHeight: number;
+  items: {
+    id: string;
+    furnitureId: string;
+    category: string;
+    label: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    rotation: number;
+  }[];
+  rowVersion: number;
+  updatedByName: string;
+  updatedAt: string;
+}
+
+const VALID_LAYOUT_CATEGORIES = new Set([
+  'mesas',
+  'sillas',
+  'living',
+  'barras',
+  'pista',
+  'ceremonia',
+  'escenario',
+  'otros',
+]);
+
+app.get('/api/events/:id/layout-plan', requireAuth, async (req: AuthedRequest, res) => {
+  const access = await checkEventAccess(req.user!, req.params.id);
+  if (!access.allowed) {
+    res.status(403).json({ error: 'Acceso denegado.' });
+    return;
+  }
+  const stored = await readJsonAppSetting<StoredLayoutPlan | null>(
+    `event_layout_plan:${req.params.id}`,
+    null
+  );
+  if (!stored) {
+    res.json({
+      eventId: req.params.id,
+      templateId: '',
+      templateName: '',
+      canvasWidth: 1000,
+      canvasHeight: 650,
+      items: [],
+      rowVersion: 0,
+      updatedByName: '',
+      updatedAt: '',
+    });
+    return;
+  }
+  res.json({
+    eventId: req.params.id,
+    templateId: typeof stored.templateId === 'string' ? stored.templateId : '',
+    templateName: typeof stored.templateName === 'string' ? stored.templateName : '',
+    canvasWidth: Math.min(3000, Math.max(400, Number(stored.canvasWidth) || 1000)),
+    canvasHeight: Math.min(2000, Math.max(300, Number(stored.canvasHeight) || 650)),
+    items: Array.isArray(stored.items) ? stored.items : [],
+    rowVersion: Number(stored.rowVersion) || 0,
+    updatedByName: typeof stored.updatedByName === 'string' ? stored.updatedByName : '',
+    updatedAt: typeof stored.updatedAt === 'string' ? stored.updatedAt : '',
+  });
+});
+
+app.put('/api/events/:id/layout-plan', requireAuth, requireStaff, async (req: AuthedRequest, res) => {
+  const access = await checkEventAccess(req.user!, req.params.id);
+  if (!access.allowed || !access.canEdit) {
+    res.status(403).json({ error: 'Solo administración, manager o la planner asignada pueden editar el layout.' });
+    return;
+  }
+  const body = (req.body || {}) as {
+    templateId?: unknown;
+    templateName?: unknown;
+    canvasWidth?: unknown;
+    canvasHeight?: unknown;
+    items?: unknown;
+    rowVersion?: unknown;
+  };
+  const key = `event_layout_plan:${req.params.id}`;
+  const existing = await readJsonAppSetting<StoredLayoutPlan | null>(key, null);
+  const currentVersion = Number(existing?.rowVersion ?? 0) || 0;
+  const expectedVersion = parseExpectedRowVersion(body.rowVersion);
+  if (expectedVersion !== undefined && expectedVersion !== currentVersion) {
+    res.status(409).json({
+      error: 'El layout fue modificado por otro usuario. Actualizá antes de guardar.',
+      currentRowVersion: currentVersion,
+    });
+    return;
+  }
+  if (!Array.isArray(body.items) || body.items.length > 200) {
+    res.status(400).json({ error: 'La distribución admite hasta 200 piezas válidas.' });
+    return;
+  }
+
+  const sanitizedItems: StoredLayoutPlan['items'] = [];
+  for (const raw of body.items) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Record<string, unknown>;
+    const x = Number(item.x);
+    const y = Number(item.y);
+    const width = Number(item.width);
+    const height = Number(item.height);
+    const rotation = Number(item.rotation) || 0;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height) || !Number.isFinite(rotation)) {
+      res.status(400).json({ error: 'Coordenadas o dimensiones inválidas en una pieza del mobiliario.' });
+      return;
+    }
+    const category = typeof item.category === 'string' && VALID_LAYOUT_CATEGORIES.has(item.category)
+      ? item.category
+      : 'otros';
+    sanitizedItems.push({
+      id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 80) : `lp_${crypto.randomUUID()}`,
+      furnitureId: typeof item.furnitureId === 'string' ? item.furnitureId.trim().slice(0, 80) : 'custom',
+      category,
+      label: typeof item.label === 'string' ? item.label.trim().slice(0, 80) : 'Pieza',
+      x: Math.min(3500, Math.max(-500, Math.round(x * 10) / 10)),
+      y: Math.min(2500, Math.max(-500, Math.round(y * 10) / 10)),
+      width: Math.min(800, Math.max(12, Math.round(width))),
+      height: Math.min(800, Math.max(12, Math.round(height))),
+      rotation: ((Math.round(rotation) % 360) + 360) % 360,
+    });
+  }
+
+  const nextVersion = currentVersion + 1;
+  const now = nowIso();
+  const nextPlan: StoredLayoutPlan = {
+    templateId: typeof body.templateId === 'string' ? body.templateId.trim().slice(0, 120) : existing?.templateId || '',
+    templateName: typeof body.templateName === 'string' ? body.templateName.trim().slice(0, 160) : existing?.templateName || '',
+    canvasWidth: Math.min(3000, Math.max(400, Number(body.canvasWidth) || existing?.canvasWidth || 1000)),
+    canvasHeight: Math.min(2000, Math.max(300, Number(body.canvasHeight) || existing?.canvasHeight || 650)),
+    items: sanitizedItems,
+    rowVersion: nextVersion,
+    updatedByName: req.user!.displayName,
+    updatedAt: now,
+  };
+  await writeJsonAppSetting(key, nextPlan, req.user!.displayName);
+  await recordChangeHistory({
+    tableName: 'app_settings',
+    recordId: key,
+    eventId: req.params.id,
+    action: existing ? 'update' : 'create',
+    actorId: req.user!.id,
+    actorName: req.user!.displayName,
+    before: existing ? (existing as unknown as Record<string, unknown>) : null,
+    after: nextPlan as unknown as Record<string, unknown>,
+    rowVersion: nextVersion,
+  });
+  res.json({ eventId: req.params.id, ...nextPlan });
 });
 
 // =======================
@@ -5497,13 +5968,72 @@ async function syncCateringSubfolderToProductionSheet(
   );
 }
 
+interface CateringExtState {
+  itemComments: Record<string, string>;
+  itemQuantities: Record<string, number>;
+  barNotes: string;
+  barOptions: { id: string; label: string; quantity?: number; notes?: string }[];
+  barUpdatedByName: string;
+  barUpdatedAt: string;
+  rowVersion: number;
+}
+
+const DEFAULT_CATERING_EXT: CateringExtState = {
+  itemComments: {},
+  itemQuantities: {},
+  barNotes: '',
+  barOptions: [],
+  barUpdatedByName: '',
+  barUpdatedAt: '',
+  rowVersion: 0,
+};
+
+function normalizeCateringExt(raw: CateringExtState | null): CateringExtState {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_CATERING_EXT, itemComments: {}, itemQuantities: {}, barOptions: [] };
+  const itemComments: Record<string, string> = {};
+  if (raw.itemComments && typeof raw.itemComments === 'object') {
+    for (const [k, v] of Object.entries(raw.itemComments)) {
+      if (typeof v === 'string' && v.trim()) itemComments[k.slice(0, 120)] = v.trim().slice(0, 1000);
+    }
+  }
+  const itemQuantities: Record<string, number> = {};
+  if (raw.itemQuantities && typeof raw.itemQuantities === 'object') {
+    for (const [k, v] of Object.entries(raw.itemQuantities)) {
+      const n = Number(v);
+      if (Number.isInteger(n) && n >= 0 && n <= 100000) itemQuantities[k.slice(0, 120)] = n;
+    }
+  }
+  const barOptions: CateringExtState['barOptions'] = Array.isArray(raw.barOptions)
+    ? raw.barOptions
+        .filter((o): o is { id: string; label: string; quantity?: number; notes?: string } => Boolean(o && typeof o === 'object' && typeof o.label === 'string'))
+        .slice(0, 100)
+        .map((o) => ({
+          id: typeof o.id === 'string' && o.id.trim() ? o.id.trim().slice(0, 80) : `bar_${crypto.randomUUID()}`,
+          label: o.label.trim().slice(0, 160),
+          ...(typeof o.quantity === 'number' && Number.isInteger(o.quantity) && o.quantity >= 0 ? { quantity: o.quantity } : {}),
+          ...(typeof o.notes === 'string' && o.notes.trim() ? { notes: o.notes.trim().slice(0, 500) } : {}),
+        }))
+    : [];
+  return {
+    itemComments,
+    itemQuantities,
+    barNotes: typeof raw.barNotes === 'string' ? raw.barNotes : '',
+    barOptions,
+    barUpdatedByName: typeof raw.barUpdatedByName === 'string' ? raw.barUpdatedByName : '',
+    barUpdatedAt: typeof raw.barUpdatedAt === 'string' ? raw.barUpdatedAt : '',
+    rowVersion: Number(raw.rowVersion) || 0,
+  };
+}
+
 function mapCateringSubfolder(
   evRow: Record<string, unknown>,
   subRow: Record<string, unknown> | undefined,
   fileRows: Record<string, unknown>[],
-  prodFallback?: Record<string, unknown> | undefined
+  prodFallback?: Record<string, unknown> | undefined,
+  extState?: CateringExtState | null
 ) {
   const useFallback = !subRow && Boolean(prodFallback);
+  const ext = normalizeCateringExt(extState || null);
   return {
     eventVendorId: String(evRow.id),
     vendorId: evRow.vendor_id ? String(evRow.vendor_id) : null,
@@ -5553,6 +6083,13 @@ function mapCateringSubfolder(
         return [];
       }
     })(),
+    itemComments: ext.itemComments,
+    itemQuantities: ext.itemQuantities,
+    barNotes: ext.barNotes,
+    barOptions: ext.barOptions,
+    barUpdatedByName: ext.barUpdatedByName,
+    barUpdatedAt: ext.barUpdatedAt,
+    extRowVersion: ext.rowVersion,
     files: fileRows.map((f) => ({
       id: String(f.id),
       eventId: String(f.event_id),
@@ -5612,10 +6149,14 @@ app.get('/api/events/:id/catering-subfolders', requireAuth, async (req: AuthedRe
     .get(req.params.id) as Record<string, unknown> | undefined;
   const allowLegacyFallback = cateringRows.length === 1;
 
-  res.json(
-    cateringRows.map((evRow) => {
+  const result = await Promise.all(
+    cateringRows.map(async (evRow) => {
       const evVendorId = String(evRow.id);
       const subRow = subByVendorId.get(evVendorId);
+      const extState = await readJsonAppSetting<CateringExtState | null>(
+        `catering_ext:${req.params.id}:${evVendorId}`,
+        null
+      );
       const useFallback =
         !subRow &&
         (allowLegacyFallback ||
@@ -5625,10 +6166,12 @@ app.get('/api/events/:id/catering-subfolders', requireAuth, async (req: AuthedRe
         evRow,
         subRow,
         filesByVendorId.get(evVendorId) || [],
-        useFallback ? prodRow : undefined
+        useFallback ? prodRow : undefined,
+        extState
       );
     })
   );
+  res.json(result);
 });
 
 app.get('/api/events/:id/catering-subfolders/:evVendorId', requireAuth, async (req: AuthedRequest, res) => {
@@ -5668,13 +6211,147 @@ app.get('/api/events/:id/catering-subfolders/:evVendorId', requireAuth, async (r
         .prepare(`SELECT * FROM event_production_sheets WHERE event_id = ?`)
         .get(req.params.id) as Record<string, unknown> | undefined)
     : undefined;
+  const extState = await readJsonAppSetting<CateringExtState | null>(
+    `catering_ext:${req.params.id}:${req.params.evVendorId}`,
+    null
+  );
   const useFallback =
     !subRow &&
     ((await getEventCateringVendorRows(req.params.id)).length === 1 ||
       evRow.vendor_id === 'vendor_cat_madero' ||
       /madero/i.test(String(evRow.name || '')));
-  res.json(mapCateringSubfolder(evRow, subRow, fileRows, useFallback ? prodRow : undefined));
+  res.json(mapCateringSubfolder(evRow, subRow, fileRows, useFallback ? prodRow : undefined, extState));
 });
+
+app.put(
+  '/api/events/:id/catering-subfolders/:evVendorId/ext',
+  requireAuth,
+  requireStaff,
+  async (req: AuthedRequest, res) => {
+    const access = await checkEventAccess(req.user!, req.params.id);
+    if (!access.allowed || !access.canEdit) {
+      res.status(403).json({
+        error: 'Solo administración, manager o la planner asignada pueden editar comentarios, cantidades y barra.',
+      });
+      return;
+    }
+    const evRow = await db
+      .prepare(
+        `SELECT ev.*, v.category AS catalog_category
+         FROM event_vendors ev
+         LEFT JOIN vendors v ON v.id = ev.vendor_id
+         WHERE ev.id = ? AND ev.event_id = ? AND ev.deleted_at IS NULL `
+      )
+      .get(req.params.evVendorId, req.params.id) as Record<string, unknown> | undefined;
+    if (!evRow || !isCateringEventVendorRow(evRow)) {
+      res.status(404).json({ error: 'Catering no encontrado en este evento.' });
+      return;
+    }
+    const key = `catering_ext:${req.params.id}:${req.params.evVendorId}`;
+    const existingRaw = await readJsonAppSetting<CateringExtState | null>(key, null);
+    const existing = normalizeCateringExt(existingRaw);
+    const body = (req.body || {}) as Record<string, unknown>;
+    const expectedVersion = parseExpectedRowVersion(body.extRowVersion);
+    if (expectedVersion !== undefined && expectedVersion !== existing.rowVersion) {
+      res.status(409).json({
+        error: 'Los comentarios o cantidades fueron modificados en otra sesión. Actualizá antes de guardar.',
+        currentExtRowVersion: existing.rowVersion,
+      });
+      return;
+    }
+
+    const nextComments: Record<string, string> = { ...existing.itemComments };
+    if (body.itemComments !== undefined && body.itemComments && typeof body.itemComments === 'object') {
+      const entries = Object.entries(body.itemComments as Record<string, unknown>).slice(0, 80);
+      for (const [k, v] of entries) {
+        const cleanKey = k.trim().slice(0, 120);
+        if (!cleanKey) continue;
+        if (v === null || (typeof v === 'string' && !v.trim())) {
+          delete nextComments[cleanKey];
+        } else if (typeof v === 'string') {
+          nextComments[cleanKey] = v.trim().slice(0, 1000);
+        }
+      }
+    }
+
+    const nextQuantities: Record<string, number> = { ...existing.itemQuantities };
+    if (body.itemQuantities !== undefined && body.itemQuantities && typeof body.itemQuantities === 'object') {
+      const entries = Object.entries(body.itemQuantities as Record<string, unknown>).slice(0, 120);
+      for (const [k, v] of entries) {
+        const cleanKey = k.trim().slice(0, 120);
+        if (!cleanKey) continue;
+        const num = Number(v);
+        if (!Number.isInteger(num) || num < 0 || num > 100000) {
+          res.status(400).json({ error: 'Las cantidades deben ser números enteros mayores o iguales a 0.' });
+          return;
+        }
+        nextQuantities[cleanKey] = num;
+      }
+    }
+
+    const now = nowIso();
+    const touchesBar = body.barNotes !== undefined || body.barOptions !== undefined;
+    const nextBarNotes =
+      body.barNotes !== undefined
+        ? typeof body.barNotes === 'string'
+          ? body.barNotes.trim().slice(0, 5000)
+          : existing.barNotes
+        : existing.barNotes;
+
+    const nextBarOptions =
+      body.barOptions !== undefined && Array.isArray(body.barOptions)
+        ? body.barOptions
+            .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object' && typeof (o as Record<string, unknown>).label === 'string'))
+            .slice(0, 100)
+            .map((o) => {
+              const qRaw = o.quantity;
+              const qValid = typeof qRaw === 'number' && Number.isInteger(qRaw) && qRaw >= 0 && qRaw <= 100000;
+              return {
+                id: typeof o.id === 'string' && o.id.trim() ? o.id.trim().slice(0, 80) : `bar_${crypto.randomUUID()}`,
+                label: String(o.label).trim().slice(0, 160),
+                ...(qValid ? { quantity: qRaw } : {}),
+                ...(typeof o.notes === 'string' && o.notes.trim() ? { notes: o.notes.trim().slice(0, 500) } : {}),
+              };
+            })
+            .filter((o) => o.label.length > 0)
+        : existing.barOptions;
+
+    const nextExt: CateringExtState = {
+      itemComments: nextComments,
+      itemQuantities: nextQuantities,
+      barNotes: nextBarNotes,
+      barOptions: nextBarOptions,
+      barUpdatedByName: touchesBar ? req.user!.displayName : existing.barUpdatedByName,
+      barUpdatedAt: touchesBar ? now : existing.barUpdatedAt,
+      rowVersion: existing.rowVersion + 1,
+    };
+
+    await writeJsonAppSetting(key, nextExt, req.user!.displayName);
+    await recordChangeHistory({
+      tableName: 'app_settings',
+      recordId: key,
+      eventId: req.params.id,
+      action: existingRaw ? 'update' : 'create',
+      actorId: req.user!.id,
+      actorName: req.user!.displayName,
+      before: existingRaw ? (existing as unknown as Record<string, unknown>) : null,
+      after: nextExt as unknown as Record<string, unknown>,
+      rowVersion: nextExt.rowVersion,
+    });
+
+    const subRow = await db
+      .prepare(`SELECT * FROM catering_subfolders WHERE event_id = ? AND event_vendor_id = ?`)
+      .get(req.params.id, req.params.evVendorId) as Record<string, unknown> | undefined;
+    const fileRows = await db
+      .prepare(
+        `SELECT id, event_id, event_vendor_id, original_name, mime_type, size_bytes, uploaded_by_name, created_at
+         FROM catering_subfolder_files
+         WHERE event_id = ? AND event_vendor_id = ? AND deleted_at IS NULL ORDER BY created_at DESC`
+      )
+      .all(req.params.id, req.params.evVendorId) as Record<string, unknown>[];
+    res.json(mapCateringSubfolder(evRow, subRow, fileRows, undefined, nextExt));
+  }
+);
 
 app.put(
   '/api/events/:id/catering-subfolders/:evVendorId',
@@ -5931,7 +6608,11 @@ app.put(
          WHERE event_id = ? AND event_vendor_id = ? AND deleted_at IS NULL ORDER BY created_at DESC`
       )
       .all(req.params.id, req.params.evVendorId) as Record<string, unknown>[];
-    res.json(mapCateringSubfolder(evRow, saved, fileRows));
+    const extState = await readJsonAppSetting<CateringExtState | null>(
+      `catering_ext:${req.params.id}:${req.params.evVendorId}`,
+      null
+    );
+    res.json(mapCateringSubfolder(evRow, saved, fileRows, undefined, extState));
   }
 );
 
@@ -7029,6 +7710,95 @@ app.get('/api/files/:fileId', requireAuth, async (req: AuthedRequest, res) => {
 // =======================
 // NOTES, TASKS, CALENDAR & NOTIFICATIONS
 // =======================
+app.get('/api/notes', requireAuth, async (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+  const isCoupleUser = user.role === 'couple';
+
+  let eventRows: { id: string; name: string; start_at: string; venue_name: string }[];
+  if (isCoupleUser) {
+    eventRows = await db
+      .prepare(
+        `SELECT e.id, e.name, e.start_at, e.venue_name
+         FROM events e
+         JOIN event_user_access eua ON eua.event_id = e.id
+         WHERE eua.user_id = ? AND e.deleted_at IS NULL
+         ORDER BY e.start_at ASC`
+      )
+      .all(user.id) as { id: string; name: string; start_at: string; venue_name: string }[];
+  } else {
+    eventRows = await db
+      .prepare(
+        `SELECT id, name, start_at, venue_name
+         FROM events
+         WHERE deleted_at IS NULL
+         ORDER BY start_at ASC`
+      )
+      .all() as { id: string; name: string; start_at: string; venue_name: string }[];
+  }
+
+  if (eventRows.length === 0) {
+    res.json([]);
+    return;
+  }
+
+  const eventIds = eventRows.map((e) => e.id);
+  const placeholders = eventIds.map(() => '?').join(', ');
+  const noteRows = (
+    isCoupleUser
+      ? await db
+          .prepare(
+            `SELECT * FROM notes
+             WHERE event_id IN (${placeholders}) AND section = 'couple' AND deleted_at IS NULL
+             ORDER BY updated_at DESC`
+          )
+          .all(...eventIds)
+      : await db
+          .prepare(
+            `SELECT * FROM notes
+             WHERE event_id IN (${placeholders}) AND deleted_at IS NULL
+             ORDER BY updated_at DESC`
+          )
+          .all(...eventIds)
+  ) as Record<string, unknown>[];
+
+  const byEvent = new Map<string, Record<string, unknown>[]>();
+  for (const r of noteRows) {
+    if (q) {
+      const ev = eventRows.find((e) => e.id === r.event_id);
+      const hay = `${String(r.content || '')} ${String(r.author_name || '')} ${ev?.name || ''} ${ev?.venue_name || ''}`.toLowerCase();
+      if (!hay.includes(q)) continue;
+    }
+    const list = byEvent.get(String(r.event_id)) || [];
+    list.push({
+      id: r.id,
+      eventId: r.event_id,
+      section: r.section,
+      content: r.content,
+      authorId: r.author_id,
+      authorName: r.author_name,
+      authorRole: r.author_role,
+      revision: r.revision,
+      rowVersion: Number(r.row_version ?? r.revision ?? 1) || 1,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    });
+    byEvent.set(String(r.event_id), list);
+  }
+
+  const grouped = eventRows
+    .map((ev) => ({
+      eventId: ev.id,
+      eventName: ev.name,
+      startAt: ev.start_at,
+      venueName: ev.venue_name || '',
+      notes: byEvent.get(ev.id) || [],
+    }))
+    .filter((g) => (q ? g.notes.length > 0 || g.eventName.toLowerCase().includes(q) : true));
+
+  res.json(grouped);
+});
+
 app.get('/api/events/:id/notes', requireAuth, async (req: AuthedRequest, res) => {
   const access = await checkEventAccess(req.user!, req.params.id);
   if (!access.allowed) {
@@ -7172,15 +7942,13 @@ app.patch('/api/events/:id/notes/:noteId', requireAuth, async (req: AuthedReques
     res.status(404).json({ error: 'Nota no encontrada.' });
     return;
   }
-  if (user.role !== 'admin' && user.role !== 'executive') {
-    if (user.role === 'couple' && existing.section !== 'couple') {
-      res.status(403).json({ error: 'Solo podés editar las notas de los novios.' });
-      return;
-    }
-    if (user.role === 'planner' && existing.section !== 'planner') {
-      res.status(403).json({ error: 'Solo podés editar las notas de la planner.' });
-      return;
-    }
+  if (user.role === 'couple' && existing.section !== 'couple') {
+    res.status(403).json({ error: 'Solo podés editar las notas de los novios.' });
+    return;
+  }
+  if (user.role !== 'couple' && existing.section !== 'planner') {
+    res.status(403).json({ error: 'Las notas de los novios son de solo lectura para el equipo.' });
+    return;
   }
   const { content, revision, rowVersion } = req.body as {
     content?: string;
@@ -7241,6 +8009,52 @@ app.patch('/api/events/:id/notes/:noteId', requireAuth, async (req: AuthedReques
     await logAudit(user.id, user.displayName, 'admin_edit_note', 'note', req.params.noteId);
   }
   res.json({ ok: true, rowVersion: nextRowVersion });
+});
+
+app.delete('/api/events/:id/notes/:noteId', requireAuth, async (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const access = await checkEventAccess(user, req.params.id);
+  if (!access.allowed || !access.canEdit) {
+    res.status(403).json({ error: 'Acceso denegado.' });
+    return;
+  }
+  const existing = await db
+    .prepare(`SELECT * FROM notes WHERE id = ? AND event_id = ? AND deleted_at IS NULL`)
+    .get(req.params.noteId, req.params.id) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Nota no encontrada.' });
+    return;
+  }
+  if (user.role === 'couple' && existing.section !== 'couple') {
+    res.status(403).json({ error: 'Solo podés eliminar las notas de los novios.' });
+    return;
+  }
+  if (user.role !== 'couple' && existing.section !== 'planner') {
+    res.status(403).json({ error: 'Las notas de los novios son de solo lectura para el equipo.' });
+    return;
+  }
+  await db.withTransaction(async (tx) => {
+    await archiveRecordBeforeDelete(
+      {
+        tableName: 'notes',
+        recordId: req.params.noteId,
+        eventId: req.params.id,
+        label: String(existing.content || '').slice(0, 80),
+        row: existing,
+        actorId: user.id,
+        actorName: user.displayName,
+      },
+      tx
+    );
+    await tx.removeRecord({
+      table: 'notes',
+      whereSql: 'id = ? AND event_id = ?',
+      whereParams: [req.params.noteId, req.params.id],
+      actorId: user.id,
+      actorName: user.displayName,
+    });
+  });
+  res.json({ ok: true });
 });
 
 async function getRemindersForTarget(targetType: 'task' | 'calendar_entry', targetId: string) {

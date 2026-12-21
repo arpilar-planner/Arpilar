@@ -53,7 +53,11 @@ import {
   type CateringMenuModality,
 } from '../../data/cateringMenus';
 import { CateringMenuView } from './CateringMenuView';
+import { BarraSubfolderView } from './BarraSubfolderView';
+import { TimingEditor } from './TimingEditor';
+import { LayoutEditor } from './LayoutEditor';
 import type {
+  CateringBarOption,
   CateringSubfolder,
   EventLayoutFile,
   EventLayoutNote,
@@ -865,7 +869,7 @@ const MAP_CATALOG_CAT_LABEL: Record<VendorCategory, string> = {
 const isCateringVendor = (cat: string, vendorCategory?: VendorCategory): boolean =>
   vendorCategory === 'catering' || /catering/i.test(cat || '');
 
-export type FolderTabId = 'datos_generales' | 'ceremonia' | 'proveedores' | 'salon';
+export type FolderTabId = 'datos_generales' | 'ceremonia' | 'proveedores' | 'salon' | 'timing' | 'layout';
 
 interface EventOrganizationTabProps {
   event: EventSummary;
@@ -1054,6 +1058,7 @@ export const EventOrganizationTab: React.FC<EventOrganizationTabProps> = ({
   useEffect(() => {
     activeCateringVendorIdRef.current = activeCateringVendorId;
   }, [activeCateringVendorId]);
+  const [orgSubTabMode, setOrgSubTabMode] = useState<'none' | 'menu' | 'barra'>('none');
   const [cateringDraft, setCateringDraft] = useState({
     notes: '',
     receptionStations: '',
@@ -1374,6 +1379,52 @@ export const EventOrganizationTab: React.FC<EventOrganizationTabProps> = ({
     },
     [activeCateringVendorId, canEditStaff, eventId]
   );
+
+  const handleSaveCateringExt = useCallback(
+    async (
+      targetEventVendorId: string,
+      patch: {
+        itemComments?: Record<string, string | null>;
+        itemQuantities?: Record<string, number>;
+        barNotes?: string;
+        barOptions?: CateringBarOption[];
+      }
+    ) => {
+      if (!canEditStaff) return;
+      const currentSub = cateringSubfoldersRef.current.find(
+        (s) => s.eventVendorId === targetEventVendorId
+      );
+      const saved = await apiFetch<CateringSubfolder>(
+        `/api/events/${eventId}/catering-subfolders/${targetEventVendorId}/ext`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            ...patch,
+            extRowVersion: currentSub?.extRowVersion ?? 0,
+          }),
+        }
+      );
+      const nextList = cateringSubfoldersRef.current.map((item) =>
+        item.eventVendorId === saved.eventVendorId ? saved : item
+      );
+      cateringSubfoldersRef.current = nextList;
+      setCateringSubfolders(nextList);
+    },
+    [canEditStaff, eventId]
+  );
+
+  // Item 12: Menú & Barra automatically enabled only when Madero, Meet or Pepi is contracted
+  const supportedMenuSubfolder = useMemo(() => {
+    const eligible = cateringSubfolders.filter((sub) => {
+      const key = detectCateringMenuVendorKey(sub.vendorId, sub.vendorName);
+      if (!key) return false;
+      return isCouple ? sub.plannerConfirmed : true;
+    });
+    const confirmed = eligible.find((s) => s.plannerConfirmed);
+    return confirmed || eligible[0] || null;
+  }, [cateringSubfolders, isCouple]);
+
+  const isMenuBarraEnabled = Boolean(supportedMenuSubfolder);
 
   useEffect(() => {
     if (!activeCateringSubfolder) return;
@@ -1788,202 +1839,99 @@ export const EventOrganizationTab: React.FC<EventOrganizationTabProps> = ({
       v.id === 'vendor_cat_sucathdavid' ||
       /kosher|casher/i.test(`${v.subcategory} ${v.description}`));
 
-  // ---------------- RENDER CATALOG VENDOR CARD (inside Carpeta -> Proveedores) ----------------
+  // ---------------- RENDER CATALOG VENDOR CARD (Item 11: compact logo grid, no contact info) ----------------
   const renderOrgCatalogCard = (v: Vendor) => {
     const linked = eventVendorByCatalogId.get(v.id);
     const isAdded = Boolean(linked);
+    const isConfirmed = Boolean(linked?.plannerConfirmed);
     const isLiked = Boolean(linked?.coupleLiked);
-    const attachments = linked?.attachments || [];
-    const igHandles = (v.instagramHandle || '').split(/\s+/).map((h) => h.trim()).filter(Boolean);
-    const hasWhatsApp = Boolean(extractVendorWhatsAppNumber(v.phone));
 
     return (
       <article
         key={v.id}
-        className={`relative flex flex-col overflow-hidden rounded-2xl border transition-colors duration-150 ${
-          isAdded
-            ? 'border-[#5A684C] bg-[#F1F3EE] ring-1 ring-[#6F7E60]/50 shadow-xs'
-            : 'border-[#E4E6E3] bg-white shadow-[0_1px_2px_rgba(17,17,17,0.03)] hover:border-[#C7C1B5]'
+        className={`relative flex flex-col overflow-hidden rounded-xl border transition-colors duration-150 ${
+          isConfirmed
+            ? 'border-[#5A684C] bg-[#F1F3EE]'
+            : isAdded
+            ? 'border-[#8D987F] bg-[#F7F8F5]'
+            : 'border-[#E4E6E3] bg-white hover:border-[#B8BEB4]'
         }`}
       >
-        {isAdded && (
-          <div className="absolute top-2 right-2 z-10 flex items-center gap-1">
+        {(isAdded || isLiked) && (
+          <div className="absolute top-1.5 right-1.5 z-10 flex items-center gap-1">
             {isLiked && (
               <span
-                className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-white/95 border border-[#E5C6C3] text-[#B54B45] shadow-xs"
-                title="Me gusta de los novios"
+                className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-white/95 border border-[#E5C6C3] text-[#B54B45]"
+                title="Preferido por los novios"
               >
-                <Heart className="h-3 w-3 fill-current" />
+                <Heart className="h-2.5 w-2.5 fill-current" />
               </span>
             )}
-            <span
-              className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#5A684C] text-white shadow-xs"
-              title="Confirmado en el evento"
-            >
-              <Check className="h-3.5 w-3.5" />
-            </span>
+            {isConfirmed && (
+              <span
+                className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#5A684C] text-white"
+                title="Contratado"
+              >
+                <Check className="h-3 w-3" />
+              </span>
+            )}
           </div>
         )}
 
-        {v.imageUrl && (
-          <div className="relative h-24 w-full overflow-hidden border-b border-[#E4E6E3] bg-white px-3 py-2 flex items-center justify-center">
+        <div className="flex aspect-[4/3] w-full items-center justify-center border-b border-[#E4E6E3]/70 bg-white p-2.5">
+          {v.imageUrl ? (
             <img
               src={v.imageUrl}
               alt={v.name}
               referrerPolicy="no-referrer"
               className="max-h-full max-w-full object-contain"
             />
-          </div>
-        )}
+          ) : (
+            <span className="text-[10px] font-medium text-[#727570] uppercase tracking-wider text-center line-clamp-2 px-1">
+              {v.name.slice(0, 12)}
+            </span>
+          )}
+        </div>
 
-        <div className="flex flex-1 flex-col justify-between p-3.5 gap-2.5">
-          <div className="space-y-1">
-            <div
-              className={`flex items-start justify-between gap-2 ${
-                !v.imageUrl && isAdded ? (isLiked ? 'pr-14' : 'pr-8') : ''
+        <div className="flex flex-1 flex-col justify-between p-2 gap-1.5">
+          <div className="space-y-0.5 text-center">
+            <h4 className="text-[11px] font-medium text-[#111111] leading-tight line-clamp-2">
+              {v.name}
+            </h4>
+            {isConfirmed && (
+              <span className="inline-block text-[9.5px] font-medium text-[#5A684C]">
+                Contratado
+              </span>
+            )}
+          </div>
+
+          {!linked ? (
+            canEditStaff && (
+              <button
+                type="button"
+                onClick={() => openAddCatalogModal(v)}
+                className="w-full inline-flex items-center justify-center gap-1 rounded-full bg-[#111111] px-2 py-1 text-[10px] font-medium text-white hover:bg-[#232323] transition-colors whitespace-nowrap"
+              >
+                <Plus className="h-2.5 w-2.5 shrink-0" />
+                <span>Sumar</span>
+              </button>
+            )
+          ) : (
+            <button
+              type="button"
+              disabled={!canEditOrg || togglingVendorId === linked.id}
+              onClick={() => handleToggleCoupleLike(linked)}
+              className={`w-full inline-flex items-center justify-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
+                isLiked
+                  ? 'border-[#D99B96] bg-[#FDF2F1] text-[#8F3D38]'
+                  : 'border-[#D2D6D0] bg-white text-[#525550] hover:text-[#111111]'
               }`}
+              title={isLiked ? 'Quitar preferencia' : 'Dar me gusta'}
             >
-              <h4 className="text-[13px] font-medium text-[#111111] leading-snug">{v.name}</h4>
-              {isAdded && (
-                <span className="shrink-0 rounded-full border border-[#8D987F] bg-white px-2 py-0.5 text-[10px] font-medium text-[#5A684C]">
-                  Confirmado
-                </span>
-              )}
-            </div>
-
-            {v.category === 'catering' && (linked?.cateringFormat || effectiveFormat) && (
-              <p className="text-[10.5px] font-medium text-[#5A684C]">
-                Formato:{' '}
-                {(linked?.cateringFormat || effectiveFormat) === 'coctel' ? 'Cocktail' : 'Formal'}
-              </p>
-            )}
-
-            {(v.phone || v.email) && (
-              <div className="space-y-0.5 pt-0.5 text-[11px] text-[#232323]">
-                {v.phone && (
-                  <p className="flex items-center gap-1 tabular-nums truncate">
-                    <Phone className="h-2.5 w-2.5 shrink-0 text-[#727570]" />
-                    <span className="truncate">{v.phone}</span>
-                  </p>
-                )}
-                {v.email && (
-                  <p className="flex items-center gap-1 min-w-0">
-                    <Mail className="h-2.5 w-2.5 shrink-0 text-[#727570]" />
-                    <span className="truncate">{v.email}</span>
-                  </p>
-                )}
-              </div>
-            )}
-
-            {linked?.notes && (
-              <p className="mt-1.5 rounded-lg bg-white/90 border border-[#E4E6E3] px-2 py-1 text-[11px] text-[#232323] line-clamp-2">
-                {linked.notes}
-              </p>
-            )}
-            {!isCouple && linked?.plannerPrivateNotes && (
-              <p className="rounded-lg bg-[#FDF9EE] border border-[#E6DFC5] px-2 py-1 text-[10.5px] text-[#5C4E22] line-clamp-2">
-                Privado: {linked.plannerPrivateNotes}
-              </p>
-            )}
-          </div>
-
-          <div className="space-y-2 border-t border-[#E4E6E3] pt-2">
-            {/* Links */}
-            {(v.websiteUrl || igHandles.length > 0 || (v.phone && hasWhatsApp)) && (
-              <div className="flex flex-wrap items-center gap-1">
-                {v.websiteUrl && (
-                  <a
-                    href={v.websiteUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded-full border border-[#D2D6D0] bg-white px-2 py-0.5 text-[10.5px] font-medium text-[#111111] hover:bg-[#F4F5F4]"
-                  >
-                    <Globe className="h-2.5 w-2.5 text-[#6F7E60]" />
-                    <span>Web</span>
-                  </a>
-                )}
-                {igHandles.slice(0, 1).map((handle) => {
-                  const clean = handle.replace(/^@/, '');
-                  return (
-                    <a
-                      key={clean}
-                      href={`https://instagram.com/${clean}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 rounded-full border border-[#D2D6D0] bg-white px-2 py-0.5 text-[10.5px] font-medium text-[#111111] hover:bg-[#F4F5F4] max-w-[110px]"
-                    >
-                      <Instagram className="h-2.5 w-2.5 shrink-0 text-[#6F7E60]" />
-                      <span className="truncate">@{clean}</span>
-                    </a>
-                  );
-                })}
-                {v.phone && hasWhatsApp && (
-                  <a
-                    href={buildWhatsAppLink(v.phone)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded-full border border-[#8D987F] bg-[#F1F3EE] px-2 py-0.5 text-[10.5px] font-medium text-[#111111] hover:bg-[#E5EAE0]"
-                  >
-                    <MessageCircle className="h-2.5 w-2.5 text-[#5A684C]" />
-                    <span>WA</span>
-                  </a>
-                )}
-              </div>
-            )}
-
-            {/* Attachments on added vendor */}
-            {linked && attachments.length > 0 && (
-              <div className="space-y-1">
-                {attachments.map((att) => (
-                  <button
-                    key={att.id}
-                    type="button"
-                    disabled={loadingPreviewId === att.id}
-                    onClick={() => handleOpenPreviewFile(att.id, att.originalName, att.mimeType)}
-                    className="flex w-full items-center justify-between gap-1.5 rounded-lg border border-[#D2D6D0] bg-white px-2 py-1 text-left text-[10.5px] font-medium text-[#111111] hover:border-[#6F7E60] hover:bg-[#F4F5F4]"
-                    title="Ver propuesta PDF"
-                  >
-                    <span className="inline-flex items-center gap-1 min-w-0">
-                      <Eye className="h-3 w-3 shrink-0 text-[#6F7E60]" />
-                      <span className="truncate">{att.originalName}</span>
-                    </span>
-                    <span className="shrink-0 text-[10px] text-[#525550]">Ver</span>
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {/* Action buttons */}
-            {!linked ? (
-              canEditStaff && (
-                <button
-                  type="button"
-                  onClick={() => openAddCatalogModal(v)}
-                  className="w-full inline-flex items-center justify-center gap-1 rounded-full bg-[#111111] px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-[#232323] transition-colors whitespace-nowrap"
-                >
-                  <Plus className="h-3 w-3 shrink-0" />
-                  <span>Sumar al evento</span>
-                </button>
-              )
-            ) : (
-              <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
-                <button
-                  type="button"
-                  disabled={!canEditOrg || togglingVendorId === linked.id}
-                  onClick={() => handleToggleCoupleLike(linked)}
-                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
-                    isLiked
-                      ? 'border-[#D99B96] bg-[#FDF2F1] text-[#8F3D38]'
-                      : 'border-[#D2D6D0] bg-white text-[#525550] hover:text-[#111111]'
-                  }`}
-                  title={isLiked ? 'Quitar preferencia' : 'Dar me gusta (preferencia de novios)'}
-                >
-                  <Heart className={`h-3 w-3 ${isLiked ? 'fill-current' : ''}`} />
-                  <span>{isLiked ? 'Preferido' : 'Me gusta'}</span>
-                </button>
-              </div>
-            )}
-          </div>
+              <Heart className={`h-2.5 w-2.5 ${isLiked ? 'fill-current' : ''}`} />
+              <span>{isLiked ? 'Preferido' : 'Me gusta'}</span>
+            </button>
+          )}
         </div>
       </article>
     );
@@ -2077,6 +2025,8 @@ export const EventOrganizationTab: React.FC<EventOrganizationTabProps> = ({
     { id: 'ceremonia', label: 'Ceremonia' },
     { id: 'proveedores', label: 'Proveedores', badge: String(eventVendors.length) },
     { id: 'salon', label: 'Salón' },
+    { id: 'timing', label: 'Timing' },
+    { id: 'layout', label: 'Layout' },
   ];
 
   const eventTypeDisplay =
@@ -2093,17 +2043,19 @@ export const EventOrganizationTab: React.FC<EventOrganizationTabProps> = ({
         </h2>
       </div>
 
-      {/* 4 Folder tabs ("Carpetitas") + nested "Menú" subfolder beside Proveedores */}
+      {/* Folder tabs ("Carpetitas") + Menú & Barra subfolders always visible beside Proveedores */}
       <div className="flex items-end gap-1 sm:gap-2 overflow-x-auto border-b border-[#E4E6E3]">
         {folderTabs.map((tab) => {
           const isProveedoresTab = tab.id === 'proveedores';
           const active =
-            activeFolder === tab.id && !(isProveedoresTab && activeCateringVendorId !== null);
+            activeFolder === tab.id &&
+            !(isProveedoresTab && (activeCateringVendorId !== null || orgSubTabMode !== 'none'));
           return (
             <React.Fragment key={tab.id}>
               <button
                 type="button"
                 onClick={() => {
+                  setOrgSubTabMode('none');
                   setActiveFolder(tab.id, null);
                 }}
                 className={`inline-flex items-center gap-1.5 sm:gap-2 rounded-t-xl sm:rounded-t-2xl border px-3 py-2 sm:px-4 sm:py-2.5 text-xs font-medium transition -mb-px whitespace-nowrap shrink-0 ${
@@ -2119,41 +2071,78 @@ export const EventOrganizationTab: React.FC<EventOrganizationTabProps> = ({
                 )}
               </button>
 
-              {isProveedoresTab &&
-                cateringSubfolders.map((sub) => {
-                  const subActive =
-                    activeFolder === 'proveedores' && activeCateringVendorId === sub.eventVendorId;
-                  const subLabel =
-                    cateringSubfolders.length === 1 ? 'Menú' : `Menú · ${sub.vendorName}`;
-                  return (
-                    <button
-                      key={sub.eventVendorId}
-                      type="button"
-                      title={
-                        !isCouple && !sub.plannerConfirmed
-                          ? `Oculta para los novios hasta confirmar ${sub.vendorName}`
-                          : `Menú · ${sub.vendorName}`
+              {isProveedoresTab && (
+                <>
+                  {/* Always visible Menú subfolder (Item 12) */}
+                  <button
+                    type="button"
+                    title={
+                      !isMenuBarraEnabled
+                        ? 'Se habilita al contratar Madero, Meet o Pepi'
+                        : supportedMenuSubfolder && !isCouple && !supportedMenuSubfolder.plannerConfirmed
+                        ? `Oculta para los novios hasta confirmar ${supportedMenuSubfolder.vendorName}`
+                        : `Menú · ${supportedMenuSubfolder?.vendorName || ''}`
+                    }
+                    onClick={() => {
+                      if (supportedMenuSubfolder) {
+                        setOrgSubTabMode('menu');
+                        setActiveFolder('proveedores', supportedMenuSubfolder.eventVendorId);
+                      } else {
+                        setOrgSubTabMode('menu');
+                        setActiveFolder('proveedores', null);
                       }
-                      onClick={() => {
-                        setActiveFolder('proveedores', sub.eventVendorId);
-                      }}
-                      className={`inline-flex items-center gap-1.5 sm:gap-2 rounded-t-xl sm:rounded-t-2xl border px-3 py-2 sm:px-4 sm:py-2.5 text-xs font-medium transition -mb-px whitespace-nowrap shrink-0 ${
-                        subActive
-                          ? 'border-[#8D987F] border-b-[#FFFFFF] bg-white text-[#111111]'
-                          : sub.plannerConfirmed
-                          ? 'border-transparent bg-[#F4F5F4]/80 text-[#5A684C] hover:bg-[#F4F5F4] hover:text-[#111111]'
-                          : 'border-transparent bg-[#FDF9EE] text-[#5C4E22] hover:bg-[#F7F1DD]'
-                      }`}
-                    >
-                      {sub.plannerConfirmed ? (
-                        <UtensilsCrossed className="h-3.5 w-3.5" />
-                      ) : (
-                        <Lock className="h-3.5 w-3.5" />
-                      )}
-                      <span>{subLabel}</span>
-                    </button>
-                  );
-                })}
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-t-xl sm:rounded-t-2xl border px-3 py-2 sm:px-4 sm:py-2.5 text-xs font-medium transition -mb-px whitespace-nowrap shrink-0 ${
+                      activeFolder === 'proveedores' && orgSubTabMode === 'menu'
+                        ? 'border-[#8D987F] border-b-[#FFFFFF] bg-white text-[#111111]'
+                        : !isMenuBarraEnabled
+                        ? 'border-transparent bg-[#F4F5F4]/50 text-[#8A8D87] hover:bg-[#F4F5F4]'
+                        : supportedMenuSubfolder?.plannerConfirmed
+                        ? 'border-transparent bg-[#F4F5F4]/80 text-[#5A684C] hover:bg-[#F4F5F4] hover:text-[#111111]'
+                        : 'border-transparent bg-[#FDF9EE] text-[#5C4E22] hover:bg-[#F7F1DD]'
+                    }`}
+                  >
+                    {isMenuBarraEnabled && supportedMenuSubfolder?.plannerConfirmed ? (
+                      <UtensilsCrossed className="h-3.5 w-3.5" />
+                    ) : (
+                      <Lock className="h-3.5 w-3.5" />
+                    )}
+                    <span>Menú</span>
+                  </button>
+
+                  {/* Always visible Barra subfolder right next to Menú (Item 12) */}
+                  <button
+                    type="button"
+                    title={
+                      !isMenuBarraEnabled
+                        ? 'Se habilita al contratar Madero, Meet o Pepi'
+                        : supportedMenuSubfolder && !isCouple && !supportedMenuSubfolder.plannerConfirmed
+                        ? `Oculta para los novios hasta confirmar ${supportedMenuSubfolder.vendorName}`
+                        : `Barra · ${supportedMenuSubfolder?.vendorName || ''}`
+                    }
+                    onClick={() => {
+                      setOrgSubTabMode('barra');
+                      setActiveFolder('proveedores', null);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-t-xl sm:rounded-t-2xl border px-3 py-2 sm:px-4 sm:py-2.5 text-xs font-medium transition -mb-px whitespace-nowrap shrink-0 ${
+                      activeFolder === 'proveedores' && orgSubTabMode === 'barra'
+                        ? 'border-[#8D987F] border-b-[#FFFFFF] bg-white text-[#111111]'
+                        : !isMenuBarraEnabled
+                        ? 'border-transparent bg-[#F4F5F4]/50 text-[#8A8D87] hover:bg-[#F4F5F4]'
+                        : supportedMenuSubfolder?.plannerConfirmed
+                        ? 'border-transparent bg-[#F4F5F4]/80 text-[#5A684C] hover:bg-[#F4F5F4] hover:text-[#111111]'
+                        : 'border-transparent bg-[#FDF9EE] text-[#5C4E22] hover:bg-[#F7F1DD]'
+                    }`}
+                  >
+                    {isMenuBarraEnabled && supportedMenuSubfolder?.plannerConfirmed ? (
+                      <Wine className="h-3.5 w-3.5" />
+                    ) : (
+                      <Lock className="h-3.5 w-3.5" />
+                    )}
+                    <span>Barra</span>
+                  </button>
+                </>
+              )}
             </React.Fragment>
           );
         })}
@@ -2726,8 +2715,28 @@ export const EventOrganizationTab: React.FC<EventOrganizationTabProps> = ({
       {/* ===================================================================== */}
       {activeFolder === 'proveedores' && (
         <div className="space-y-6">
-          {/* SUBCARPETA MENÚ (oculta para novios hasta confirmar contratación) */}
-          {activeCateringSubfolder ? (
+          {/* SUBCARPETA BARRA (Item 12) */}
+          {orgSubTabMode === 'barra' ? (
+            <BarraSubfolderView
+              enabled={isMenuBarraEnabled}
+              isCouple={isCouple}
+              canEdit={canEditStaff}
+              subfolder={supportedMenuSubfolder}
+              onSaveExt={handleSaveCateringExt}
+            />
+          ) : orgSubTabMode === 'menu' && !isMenuBarraEnabled ? (
+            <div className="rounded-2xl border border-[#E4E6E3] bg-white p-6 sm:p-8 text-center space-y-2.5">
+              <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-[#F4F5F4] text-[#727570]">
+                <Lock className="h-5 w-5" />
+              </div>
+              <h3 className="text-base font-medium text-[#111111]">Menú inhabilitado</h3>
+              <p className="mx-auto max-w-md text-xs text-[#525550] leading-relaxed">
+                La subcarpeta de <strong>Menú</strong> (junto con <strong>Barra</strong>) se habilita
+                automáticamente al contratar <strong>Madero</strong>, <strong>Meet</strong> o{' '}
+                <strong>Pepi</strong>. Al cambiar de catering se conservan los datos guardados.
+              </p>
+            </div>
+          ) : activeCateringSubfolder ? (
             <form
               onSubmit={handleSaveCateringSubfolder}
               className="rounded-2xl border border-[#E4E6E3] bg-white shadow-[0_1px_2px_rgba(17,17,17,0.03)] p-4 sm:p-6 space-y-6"
@@ -2906,8 +2915,13 @@ export const EventOrganizationTab: React.FC<EventOrganizationTabProps> = ({
                       : '')
                   }
                   selectedItems={activeCateringSubfolder.selectedItems || []}
+                  itemComments={activeCateringSubfolder.itemComments || {}}
+                  itemQuantities={activeCateringSubfolder.itemQuantities || {}}
                   canEdit={canEditStaff}
                   onAutoSave={handleAutoSaveCateringMenu}
+                  onSaveExt={(patch) =>
+                    handleSaveCateringExt(activeCateringSubfolder.eventVendorId, patch)
+                  }
                 />
               )}
 
@@ -3185,185 +3199,56 @@ export const EventOrganizationTab: React.FC<EventOrganizationTabProps> = ({
                 )}
               </div>
 
-              {/* Catálogo visual por carátulas (mismo formato que la sección general de Proveedores) */}
-              {vendorCategory === null && trimmedSearch.length === 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {CATEGORY_COVERS.map((cat) => {
-                    const countInCat = eventVendors.filter((ev) => {
-                      const catMatch = catalogVendors.find((cv) => cv.id === ev.vendorId)?.category;
-                      if (catMatch) return catMatch === cat.id;
-                      return ev.category.toLowerCase().includes(cat.label.toLowerCase().slice(0, 5));
-                    }).length;
-                    return (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        onClick={() => {
-                          setVendorCategory(cat.id);
-                          setExtraSub('all');
-                        }}
-                        className="group overflow-hidden rounded-3xl border border-[#E4E6E3] bg-white shadow-[0_1px_2px_rgba(17,17,17,0.03)] text-left transition-colors hover:border-[#8D987F]"
-                      >
-                        <div className="flex h-28 w-full items-center justify-center border-b border-[#E4E6E3] bg-[#F4F5F4]/45">
-                          <SectorArtwork
-                            category={cat.id}
-                            className="h-20 w-32 transition-transform duration-200 ease-out group-hover:scale-105"
-                          />
-                        </div>
-                        <div className="px-4 py-3.5 flex items-center justify-between gap-2">
-                          <h3 className="text-sm sm:text-base font-medium text-[#111111] tracking-tight truncate">
-                            {cat.label}
-                          </h3>
-                          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#5A684C] whitespace-nowrap shrink-0">
-                            {countInCat > 0 && (
-                              <span className="rounded-full bg-[#F1F3EE] border border-[#8D987F] px-2 py-0.5 tabular-nums">
-                                {countInCat} {countInCat === 1 ? 'contratado' : 'contratados'}
-                              </span>
-                            )}
-                            <ArrowUpRight className="h-3.5 w-3.5" />
+              {/* Item 11: ALL vendors visible immediately by category, no cover click step */}
+              <div className="space-y-6">
+                {CATEGORY_COVERS.map((cat) => {
+                  const catVendors = catalogVendors
+                    .filter((v) => v.category === cat.id)
+                    .filter((v) => {
+                      if (!trimmedSearch) return true;
+                      const hay = `${v.name} ${v.subcategory || ''} ${v.description || ''}`.toLowerCase();
+                      return hay.includes(trimmedSearch);
+                    })
+                    .sort((a, b) => a.name.localeCompare(b.name, 'es'));
+
+                  if (catVendors.length === 0) return null;
+
+                  return (
+                    <section key={cat.id} className="space-y-3 border-t border-[#E4E6E3] pt-4 first:border-t-0 first:pt-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-medium text-[#111111]">
+                          {cat.label}
+                          <span className="ml-2 text-xs font-normal text-[#727570] tabular-nums">
+                            ({catVendors.length})
                           </span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setVendorCategory(null);
-                        setExtraSub('all');
-                        setVendorSearch('');
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-[#D2D6D0] bg-white px-3.5 py-2 text-xs font-medium text-[#111111] hover:bg-[#F4F5F4]"
-                    >
-                      <ArrowLeft className="h-3.5 w-3.5 text-[#6F7E60]" />
-                      <span>Todas las carátulas</span>
-                    </button>
-
-                    <div className="flex items-center gap-1 overflow-x-auto rounded-full bg-[#F4F5F4] border border-[#E4E6E3] p-1 max-w-full">
-                      {CATEGORY_COVERS.map((c) => (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() => {
-                            setVendorCategory(c.id);
-                            setExtraSub('all');
-                          }}
-                          className={`rounded-full px-3 py-1.5 text-xs font-medium transition whitespace-nowrap shrink-0 ${
-                            vendorCategory === c.id
-                              ? 'bg-[#111111] text-white'
-                              : 'text-[#525550] hover:text-[#111111]'
-                          }`}
-                        >
-                          {c.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Catering Formal vs Cocktail filter */}
-                  {vendorCategory === 'catering' && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E4E6E3] bg-[#F4F5F4]/60 px-3.5 py-2.5">
-                      <span className="text-xs text-[#525550]">
-                        Formato de evento actual:{' '}
-                        <strong className="text-[#111111]">
-                          {effectiveFormat === 'coctel'
-                            ? 'Cocktail'
-                            : effectiveFormat === 'formal'
-                            ? 'Formal'
-                            : 'Sin definir'}
-                        </strong>
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        {(
-                          [
-                            { id: 'all', label: 'Todos' },
-                            { id: 'formal', label: 'Propuestas Formal' },
-                            { id: 'coctel', label: 'Propuestas Cocktail' },
-                          ] as const
-                        ).map((f) => (
-                          <button
-                            key={f.id}
-                            type="button"
-                            onClick={() => setCateringFilter(f.id)}
-                            className={`rounded-full px-3 py-1 text-[11px] font-medium transition ${
-                              cateringFilter === f.id
-                                ? 'bg-[#111111] text-white'
-                                : 'bg-white border border-[#D2D6D0] text-[#232323]'
-                            }`}
-                          >
-                            {f.label}
-                          </button>
-                        ))}
+                        </h3>
                       </div>
-                    </div>
-                  )}
 
-                  {vendorCategory === 'extras' && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setExtraSub('all')}
-                        className={`rounded-full px-3 py-1 text-xs font-medium ${
-                          extraSub === 'all'
-                            ? 'bg-[#111111] text-white'
-                            : 'border border-[#E4E6E3] bg-white text-[#232323]'
-                        }`}
-                      >
-                        Todos
-                      </button>
-                      {EXTRA_SUBCATEGORIES.map((sub) => (
-                        <button
-                          key={sub.name}
-                          type="button"
-                          onClick={() => setExtraSub(sub.name)}
-                          className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium ${
-                            extraSub === sub.name
-                              ? 'bg-[#111111] text-white'
-                              : 'border border-[#E4E6E3] bg-white text-[#232323]'
-                          }`}
-                        >
-                          {sub.icon}
-                          <span>{sub.name}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {filteredCatalogVendors.length === 0 ? (
-                    <div className="rounded-2xl border border-dashed border-[#D2D6D0] bg-white p-8 text-center text-xs text-[#525550]">
-                      No se encontraron proveedores para este filtro.
-                    </div>
-                  ) : vendorCategory === 'catering' ? (
-                    <div className="space-y-5">
-                      {filteredCatalogVendors.filter((v) => !isKosherCatering(v)).length > 0 && (
-                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3">
-                          {filteredCatalogVendors
-                            .filter((v) => !isKosherCatering(v))
-                            .map(renderOrgCatalogCard)}
+                      {cat.id === 'catering' ? (
+                        <div className="space-y-4">
+                          {catVendors.filter((v) => !isKosherCatering(v)).length > 0 && (
+                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5">
+                              {catVendors.filter((v) => !isKosherCatering(v)).map(renderOrgCatalogCard)}
+                            </div>
+                          )}
+                          {catVendors.filter(isKosherCatering).length > 0 && (
+                            <div className="space-y-2.5 border-t border-[#F1F3EE] pt-3">
+                              <h4 className="text-xs font-medium text-[#5A684C]">Catering Kosher</h4>
+                              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5">
+                                {catVendors.filter(isKosherCatering).map(renderOrgCatalogCard)}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5">
+                          {catVendors.map(renderOrgCatalogCard)}
                         </div>
                       )}
-                      {filteredCatalogVendors.filter(isKosherCatering).length > 0 && (
-                        <div className="border-t border-[#E4E6E3] pt-4 space-y-3">
-                          <h4 className="text-sm font-medium text-[#5A684C]">Catering Kosher</h4>
-                          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3">
-                            {filteredCatalogVendors
-                              .filter(isKosherCatering)
-                              .map(renderOrgCatalogCard)}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3">
-                      {filteredCatalogVendors.map(renderOrgCatalogCard)}
-                    </div>
-                  )}
-                </div>
-              )}
+                    </section>
+                  );
+                })}
+              </div>
 
               {/* PROVEEDORES CONTRATADOS EN EL EVENTO (gestión detallada, propuestas PDF, me gusta, confirmación definitiva) */}
               <section className="rounded-2xl border border-[#E4E6E3] bg-white shadow-[0_1px_2px_rgba(17,17,17,0.03)] overflow-hidden">
@@ -4278,6 +4163,106 @@ export const EventOrganizationTab: React.FC<EventOrganizationTabProps> = ({
               </div>
             )}
           </section>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* 5. TIMING DEL EVENTO (Item 09)                                        */}
+      {/* ===================================================================== */}
+      {activeFolder === 'timing' && (
+        <TimingEditor
+          eventId={eventId}
+          canEdit={canEditStaff}
+          initialItems={scheduleItems}
+          onChanged={loadSchedule}
+        />
+      )}
+
+      {/* ===================================================================== */}
+      {/* 6. LAYOUT Y DISTRIBUCIÓN DEL MOBILIARIO (Item 10)                     */}
+      {/* ===================================================================== */}
+      {activeFolder === 'layout' && (
+        <div className="space-y-6">
+          <LayoutEditor
+            eventId={eventId}
+            venueName={event.venueName || ''}
+            canEdit={canEditStaff}
+          />
+
+          {/* Existing uploaded layout PDFs & notes preserved right below */}
+          <div className="rounded-2xl border border-[#E4E6E3] bg-white p-4 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E6E3] pb-3">
+              <div>
+                <h3 className="text-sm font-medium text-[#111111]">
+                  Planos PDF y anotaciones del layout
+                </h3>
+                <p className="text-[11px] text-[#727570]">
+                  Archivos adjuntos y observaciones existentes conservados.
+                </p>
+              </div>
+              {canEditStaff && (
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#111111] px-3.5 py-1.5 text-xs font-medium text-white">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>{uploadingLayoutPdf ? 'Subiendo...' : 'Subir PDF'}</span>
+                  <input
+                    type="file"
+                    multiple
+                    accept=".pdf,application/pdf"
+                    disabled={uploadingLayoutPdf}
+                    onChange={(e) => {
+                      const sel = e.target.files ? Array.from(e.target.files) : [];
+                      e.target.value = '';
+                      void handleUploadLayoutFiles(sel);
+                    }}
+                    className="hidden"
+                  />
+                </label>
+              )}
+            </div>
+
+            {layoutFiles.length > 0 && (
+              <ul className="divide-y divide-[#E4E6E3] rounded-xl border border-[#E4E6E3]">
+                {layoutFiles.map((file) => (
+                  <li key={file.id} className="flex items-center justify-between gap-2 px-4 py-2.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenPreviewFile(file.id, file.originalName, file.mimeType)}
+                      className="inline-flex items-center gap-2 font-medium text-[#111111] hover:underline"
+                    >
+                      <FileText className="h-3.5 w-3.5 text-[#6F7E60]" />
+                      <span>{file.originalName}</span>
+                    </button>
+                    {canEditStaff && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteLayoutFile(file.id)}
+                        className="rounded-full p-1 text-[#8F3D38] hover:bg-[#FDF2F1]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {layoutNotes.length > 0 && (
+              <ul className="divide-y divide-[#E4E6E3] rounded-xl border border-[#E4E6E3]">
+                {layoutNotes.map((n) => (
+                  <li key={n.id} className="flex items-start justify-between gap-2 px-4 py-2.5 text-xs">
+                    <div>
+                      {n.title && <p className="font-medium text-[#111111]">{n.title}</p>}
+                      <p className="text-[#232323] whitespace-pre-wrap">{n.content}</p>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {layoutFiles.length === 0 && layoutNotes.length === 0 && (
+              <p className="text-xs text-[#727570]">Todavía no hay archivos PDF ni anotaciones.</p>
+            )}
+          </div>
         </div>
       )}
 

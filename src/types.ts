@@ -148,6 +148,17 @@ export interface EventSummary {
   menuSubfolderEnabled?: boolean;
   vendorsNotes?: string;
   vendorsPlannerNotes?: string;
+  cateringSummary?: {
+    names: string;
+    menuType: string;
+  };
+  providersSummary?: {
+    ambientacion: string;
+    dj: string;
+    fotoVideo: string;
+    otros: string;
+  };
+  observationsSummary?: string;
   coupleAccounts: { id: string; username: string; displayName: string; active: boolean }[];
 }
 
@@ -360,10 +371,24 @@ export interface CateringSubfolder {
   partyEnd: string;
   selectedModality?: '' | 'formal' | 'cocktail';
   selectedItems?: string[];
+  itemComments?: Record<string, string>;
+  itemQuantities?: Record<string, number>;
+  barNotes?: string;
+  barOptions?: CateringBarOption[];
+  barUpdatedByName?: string;
+  barUpdatedAt?: string;
+  extRowVersion?: number;
   files: CateringSubfolderFile[];
   rowVersion?: number;
   updatedByName: string;
   updatedAt: string;
+}
+
+export interface CateringBarOption {
+  id: string;
+  label: string;
+  quantity?: number;
+  notes?: string;
 }
 
 export interface EventScheduleItem {
@@ -570,3 +595,66 @@ export interface SuggestionMessage {
   content: string;
   createdAt: string;
 }
+
+export type EventsTableColumnId =
+  | 'name'
+  | 'clients'
+  | 'date'
+  | 'eventType'
+  | 'venue'
+  | 'guests'
+  | 'catering'
+  | 'menuType'
+  | 'ambientacion'
+  | 'dj'
+  | 'fotoVideo'
+  | 'otros'
+  | 'status'
+  | 'observations';
+
+export interface UserPreferences {
+  eventsTableColumns?: EventsTableColumnId[];
+}
+
+export interface GroupedNotesEvent {
+  eventId: string;
+  eventName: string;
+  startAt: string;
+  venueName: string;
+  notes: SharedNote[];
+}
+
+export type LayoutFurnitureCategory =
+  | 'mesas'
+  | 'sillas'
+  | 'living'
+  | 'barras'
+  | 'pista'
+  | 'ceremonia'
+  | 'escenario'
+  | 'otros';
+
+export interface LayoutPlanItem {
+  id: string;
+  furnitureId: string;
+  category: LayoutFurnitureCategory;
+  label: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+}
+
+export interface EventLayoutPlan {
+  eventId: string;
+  templateId: string;
+  templateName: string;
+  canvasWidth: number;
+  canvasHeight: number;
+  items: LayoutPlanItem[];
+  rowVersion: number;
+  updatedByName: string;
+  updatedAt: string;
+}
+

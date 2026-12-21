@@ -79,12 +79,14 @@ import {
 } from './event/VendorsAndOrgTab';
 import { EventCalendarTab, TasksTab } from './event/NotesTasksCalendarTabs';
 import { FloatingNotesPanel } from './event/FloatingNotesPanel';
+import { SidebarNotesView } from './event/SidebarNotesView';
 import {
   DownloadsTab,
   InvitationTab,
   NotificationsTab,
 } from './event/InvitationDownloadsNotificationsTabs';
 import { SuggestionsChatSection } from './portal/SuggestionsChatSection';
+import { AssistantPanel } from './AssistantPanel';
 
 export type EventTabId =
   | 'resumen'
@@ -178,9 +180,7 @@ export const EventWorkspace: React.FC<EventWorkspaceProps> = ({
   const isAdmin = user.role === 'admin' || user.role === 'executive';
   const canManageOwnership = isAdmin || isPlannerManager;
 
-  const [activeTab, setActiveTabState] = useState<EventTabId>(
-    initialTab === 'notas' ? 'resumen' : initialTab
-  );
+  const [activeTab, setActiveTabState] = useState<EventTabId>(initialTab);
   const [activeOrgFolder, setActiveOrgFolderState] = useState<FolderTabId>(initialOrgFolder);
 
   const setActiveTab = useCallback(
@@ -203,7 +203,7 @@ export const EventWorkspace: React.FC<EventWorkspaceProps> = ({
   );
   const [orgMenuExpanded, setOrgMenuExpanded] = useState(true);
   const [guestsMenuExpanded, setGuestsMenuExpanded] = useState(true);
-  const [notesDrawerOpen, setNotesDrawerOpen] = useState(initialTab === 'notas');
+  const [notesDrawerOpen, setNotesDrawerOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [event, setEvent] = useState<EventSummary | null>(null);
@@ -328,10 +328,7 @@ export const EventWorkspace: React.FC<EventWorkspaceProps> = ({
   }, [realtimeTick, loadWorkspace]);
 
   useEffect(() => {
-    if (initialTab === 'notas') {
-      setNotesDrawerOpen(true);
-      setActiveTabState('resumen');
-    } else if (initialTab) {
+    if (initialTab) {
       setActiveTabState(initialTab);
     }
   }, [initialTab]);
@@ -380,6 +377,16 @@ export const EventWorkspace: React.FC<EventWorkspaceProps> = ({
         label: 'Salón',
         icon: <Building2 className="h-3.5 w-3.5 stroke-[1.5]" />,
       },
+      {
+        id: 'timing' as FolderTabId,
+        label: 'Timing',
+        icon: <Clock className="h-3.5 w-3.5 stroke-[1.5]" />,
+      },
+      {
+        id: 'layout' as FolderTabId,
+        label: 'Layout',
+        icon: <LayoutDashboard className="h-3.5 w-3.5 stroke-[1.5]" />,
+      },
     ],
     [eventVendors.length]
   );
@@ -423,6 +430,12 @@ export const EventWorkspace: React.FC<EventWorkspaceProps> = ({
         indented: true,
       },
       {
+        id: 'notas',
+        label: 'Notas',
+        icon: <StickyNote className="h-4 w-4 stroke-[1.5]" />,
+        count: notes.length > 0 ? notes.length : undefined,
+      },
+      {
         id: 'notificaciones',
         label: 'Notificaciones',
         icon: <Bell className="h-4 w-4 stroke-[1.5]" />,
@@ -439,7 +452,7 @@ export const EventWorkspace: React.FC<EventWorkspaceProps> = ({
       });
     }
     return items;
-  }, [unreadEventNotifs, unreadSuggestionsCount, isCouple]);
+  }, [notes.length, unreadEventNotifs, unreadSuggestionsCount, isCouple]);
 
   const openDataModal = () => {
     if (!event) return;
@@ -1611,6 +1624,18 @@ export const EventWorkspace: React.FC<EventWorkspaceProps> = ({
             />
           )}
 
+          {activeTab === 'notas' && (
+            <SidebarNotesView
+              activeEventId={event.id}
+              activeEventName={event.name}
+              userRole={user.role}
+              canEditActiveEvent={canEditEvent}
+              activeEventNotes={notes}
+              onRefreshActiveEvent={() => loadWorkspace(true)}
+              onSwitchEvent={onSwitchEvent}
+            />
+          )}
+
           {activeTab === 'notificaciones' && (
             <NotificationsTab
               eventId={event.id}
@@ -1627,7 +1652,7 @@ export const EventWorkspace: React.FC<EventWorkspaceProps> = ({
                   return;
                 }
                 if (sec === 'notas') {
-                  setNotesDrawerOpen(true);
+                  setActiveTab('notas');
                   return;
                 }
                 const validTabs: EventTabId[] = [
@@ -1637,6 +1662,7 @@ export const EventWorkspace: React.FC<EventWorkspaceProps> = ({
                   'proveedores',
                   'organizacion',
                   'calendario',
+                  'notas',
                   'tareas',
                   'notificaciones',
                   'descargas',
@@ -1701,6 +1727,49 @@ export const EventWorkspace: React.FC<EventWorkspaceProps> = ({
         canEdit={canEditEvent}
         notes={notes}
         onRefresh={() => loadWorkspace(true)}
+      />
+
+      {/* Asistente Arpilar (read-only AI help, separated cleanly above Notas FAB) */}
+      <AssistantPanel
+        aboveNotesFab
+        screenId={activeTab === 'organizacion' ? `organizacion_${activeOrgFolder}` : activeTab}
+        screenLabel={
+          activeTab === 'resumen'
+            ? 'Resumen del evento'
+            : activeTab === 'invitados'
+            ? 'Lista de invitados'
+            : activeTab === 'mesas'
+            ? 'Armado de mesas'
+            : activeTab === 'invitacion'
+            ? 'Invitación'
+            : activeTab === 'proveedores'
+            ? 'Catálogo de proveedores'
+            : activeTab === 'organizacion'
+            ? activeOrgFolder === 'timing'
+              ? 'Organización · Timing'
+              : activeOrgFolder === 'layout'
+              ? 'Organización · Layout'
+              : activeOrgFolder === 'proveedores'
+              ? 'Organización · Proveedores'
+              : activeOrgFolder === 'salon'
+              ? 'Organización · Salón'
+              : activeOrgFolder === 'ceremonia'
+              ? 'Organización · Ceremonia'
+              : 'Organización · Datos Generales'
+            : activeTab === 'calendario'
+            ? 'Calendario'
+            : activeTab === 'tareas'
+            ? 'Tareas'
+            : activeTab === 'notas'
+            ? 'Notas'
+            : activeTab === 'notificaciones'
+            ? 'Notificaciones'
+            : activeTab === 'descargas'
+            ? 'Descargas'
+            : 'Sugerencias de mejoras'
+        }
+        userRole={user.role}
+        isPlannerManager={isPlannerManager}
       />
 
       {/* Staff Modal: Datos generales, Reasignación y Accesos de Novios */}
