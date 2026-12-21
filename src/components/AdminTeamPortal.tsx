@@ -83,6 +83,8 @@ import { VendorsCatalogView } from './event/VendorsAndOrgTab';
 import { NotificationsTab } from './event/InvitationDownloadsNotificationsTabs';
 import { ExecutiveTimelineSection } from './portal/ExecutiveTimelineSection';
 import { SuggestionsChatSection } from './portal/SuggestionsChatSection';
+import { MyEventsTableView } from './portal/MyEventsTableView';
+import { AssistantPanel } from './AssistantPanel';
 import {
   CalendarPrintModal,
   type CalendarPrintMode,
@@ -275,6 +277,7 @@ export const AdminTeamPortal: React.FC<AdminTeamPortalProps> = ({
   // Filters for Mis eventos (Planner)
   const [myEventsSearch, setMyEventsSearch] = useState('');
   const [myEventsStatus, setMyEventsStatus] = useState<'en_proceso' | 'finalizado'>('en_proceso');
+  const [myEventsViewMode, setMyEventsViewMode] = useState<'cards' | 'table'>('cards');
 
   // Team search & filter
   const [teamSearch, setTeamSearch] = useState('');
@@ -2060,31 +2063,71 @@ export const AdminTeamPortal: React.FC<AdminTeamPortalProps> = ({
                   />
                 </div>
 
-                <div className="flex items-center gap-1 rounded-full bg-[#F4F5F4] p-1 self-start sm:self-auto">
-                  {(
-                    [
-                      { id: 'en_proceso', label: `En proceso (${myActiveEventsCount})` },
-                      { id: 'finalizado', label: `Finalizados (${myFinishedEventsCount})` },
-                    ] as const
-                  ).map((opt) => (
+                <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                  <div className="flex items-center gap-0.5 rounded-full border border-[#D2D6D0] bg-white p-0.5">
                     <button
-                      key={opt.id}
                       type="button"
-                      onClick={() => setMyEventsStatus(opt.id)}
-                      className={`rounded-full px-3 py-1 sm:px-3.5 sm:py-1.5 text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums ${
-                        myEventsStatus === opt.id
-                          ? 'bg-[#111111] text-white'
-                          : 'text-[#232323] hover:text-[#111111]'
+                      onClick={() => setMyEventsViewMode('cards')}
+                      aria-label="Vista de tarjetas"
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        myEventsViewMode === 'cards'
+                          ? 'bg-[#F1F3EE] text-[#5A684C]'
+                          : 'text-[#525550] hover:text-[#111111]'
                       }`}
                     >
-                      {opt.label}
+                      <LayoutGrid className="h-3.5 w-3.5" />
+                      <span>Tarjetas</span>
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() => setMyEventsViewMode('table')}
+                      aria-label="Vista de tabla completa"
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        myEventsViewMode === 'table'
+                          ? 'bg-[#F1F3EE] text-[#5A684C]'
+                          : 'text-[#525550] hover:text-[#111111]'
+                      }`}
+                    >
+                      <LayoutList className="h-3.5 w-3.5" />
+                      <span>Tabla</span>
+                    </button>
+                  </div>
+
+                  {myEventsViewMode === 'cards' && (
+                    <div className="flex items-center gap-1 rounded-full bg-[#F4F5F4] p-1">
+                      {(
+                        [
+                          { id: 'en_proceso', label: `En proceso (${myActiveEventsCount})` },
+                          { id: 'finalizado', label: `Finalizados (${myFinishedEventsCount})` },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setMyEventsStatus(opt.id)}
+                          className={`rounded-full px-3 py-1 sm:px-3.5 sm:py-1.5 text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                            myEventsStatus === opt.id
+                              ? 'bg-[#111111] text-white'
+                              : 'text-[#232323] hover:text-[#111111]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {/* Square Event Cards Grid */}
-              {filteredMyEvents.length === 0 ? (
+              {/* Table View or Square Event Cards Grid */}
+              {myEventsViewMode === 'table' ? (
+                <MyEventsTableView
+                  events={myAssignedEvents}
+                  searchQuery={myEventsSearch}
+                  onOpenEvent={onOpenEvent}
+                  showObservationsColumn
+                />
+              ) : filteredMyEvents.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-[#D2D6D0] bg-white px-6 py-14 text-center space-y-3">
                   <p className="text-sm font-medium text-[#111111]">
                     {myAssignedEvents.length === 0
@@ -5251,6 +5294,37 @@ export const AdminTeamPortal: React.FC<AdminTeamPortalProps> = ({
         onClose={() => setShowPrintModal(false)}
       />
     )}
+
+    <AssistantPanel
+      screenId={section}
+      screenLabel={
+        section === 'mis_eventos'
+          ? 'Mis eventos'
+          : section === 'administracion'
+          ? isManagement
+            ? 'Panel general de eventos'
+            : 'Eventos'
+          : section === 'calendario'
+          ? 'Calendario'
+          : section === 'mi_calendario'
+          ? 'Mi calendario'
+          : section === 'tareas'
+          ? 'Tareas'
+          : section === 'proveedores'
+          ? 'Catálogo de proveedores'
+          : section === 'salones'
+          ? 'Salones'
+          : section === 'ejecutivas'
+          ? 'Seguimiento de clientes'
+          : section === 'equipo'
+          ? 'Equipo y accesos'
+          : section === 'sugerencias'
+          ? 'Sugerencias de mejoras'
+          : 'Portal Arpilar'
+      }
+      userRole={user.role}
+      isPlannerManager={Boolean(user.isPlannerManager)}
+    />
     </>
   );
 };

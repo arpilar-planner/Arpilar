@@ -1,20 +1,43 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, MoreVertical } from 'lucide-react';
+import { Check, Minus, MoreVertical, Plus, Trash2 } from 'lucide-react';
 import {
   getCateringMenuDefinition,
   type CateringMenuModality,
   type CateringMenuVendorKey,
 } from '../../data/cateringMenus';
 
+const NO_CHECKBOX_SECTION_IDS = new Set([
+  'madero_formal_frios',
+  'madero_formal_calientes',
+  'madero_cocktail_frios',
+  'madero_cocktail_calientes',
+  'meet_formal_frios',
+  'meet_formal_calientes',
+  'meet_cocktail_frios',
+  'meet_cocktail_calientes',
+]);
+
+const PEPI_QUANTITY_SECTION_IDS = new Set([
+  'pepi_perniles',
+  'pepi_braseados',
+  'pepi_tablas_canastas_item',
+]);
+
 interface CateringMenuViewProps {
   vendorKey: CateringMenuVendorKey;
   vendorName: string;
   selectedModality: '' | CateringMenuModality;
   selectedItems: string[];
+  itemComments?: Record<string, string>;
+  itemQuantities?: Record<string, number>;
   canEdit: boolean;
   onAutoSave: (patch: {
     selectedModality?: '' | CateringMenuModality;
     selectedItems?: string[];
+  }) => Promise<void>;
+  onSaveExt?: (patch: {
+    itemComments?: Record<string, string | null>;
+    itemQuantities?: Record<string, number>;
   }) => Promise<void>;
 }
 
@@ -23,12 +46,20 @@ export const CateringMenuView: React.FC<CateringMenuViewProps> = ({
   vendorName,
   selectedModality: serverModality,
   selectedItems: serverItems,
+  itemComments: serverComments = {},
+  itemQuantities: serverQuantities = {},
   canEdit,
   onAutoSave,
+  onSaveExt,
 }) => {
   const isSingleMenu = vendorKey === 'pepi';
   const [modality, setModality] = useState<'' | CateringMenuModality>(serverModality);
   const [selectedSet, setSelectedSet] = useState<Set<string>>(() => new Set(serverItems));
+  const [comments, setComments] = useState<Record<string, string>>(() => ({ ...serverComments }));
+  const [quantities, setQuantities] = useState<Record<string, number>>(() => ({ ...serverQuantities }));
+  const [openCommentSections, setOpenCommentSections] = useState<Set<string>>(() => new Set());
+  const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
+
   const [saving, setSaving] = useState(false);
   const [savedJustNow, setSavedJustNow] = useState(false);
   const [saveError, setSaveError] = useState('');
@@ -38,6 +69,7 @@ export const CateringMenuView: React.FC<CateringMenuViewProps> = ({
   const selectedRef = useRef<Set<string>>(new Set(serverItems));
   const pendingSavesRef = useRef(0);
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const commentTimersRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     if (!modalityMenuOpen) return;
@@ -62,8 +94,20 @@ export const CateringMenuView: React.FC<CateringMenuViewProps> = ({
   }, [serverItems, vendorKey]);
 
   useEffect(() => {
+    if (pendingSavesRef.current > 0) return;
+    setComments({ ...serverComments });
+  }, [serverComments, vendorKey]);
+
+  useEffect(() => {
+    if (pendingSavesRef.current > 0) return;
+    setQuantities({ ...serverQuantities });
+  }, [serverQuantities, vendorKey]);
+
+  useEffect(() => {
+    const timers = commentTimersRef.current;
     return () => {
       if (savedTimerRef.current) window.clearTimeout(savedTimerRef.current);
+      Object.values(timers).forEach((id) => window.clearTimeout(id));
     };
   }, []);
 
@@ -78,26 +122,33 @@ export const CateringMenuView: React.FC<CateringMenuViewProps> = ({
     savedTimerRef.current = window.setTimeout(() => setSavedJustNow(false), 1800);
   };
 
-  const handleSelectModality = (next: CateringMenuModality) => {
-    if (!canEdit || isSingleMenu || next === modality) return;
-    const prev = modality;
-    setModality(next);
+  const enqueueSave = (fn: () => Promise<void>, rollback?: () => void) => {
     setSaveError('');
     pendingSavesRef.current += 1;
     setSaving(true);
     saveChainRef.current = saveChainRef.current
       .then(async () => {
-        await onAutoSave({ selectedModality: next });
+        await fn();
         flashSaved();
       })
       .catch((err) => {
-        setModality(prev);
-        setSaveError(err instanceof Error ? err.message : 'No se pudo guardar la modalidad.');
+        if (rollback) rollback();
+        setSaveError(err instanceof Error ? err.message : 'No se pudo guardar el cambio.');
       })
       .finally(() => {
         pendingSavesRef.current = Math.max(0, pendingSavesRef.current - 1);
         setSaving(pendingSavesRef.current > 0);
       });
+  };
+
+  const handleSelectModality = (next: CateringMenuModality) => {
+    if (!canEdit || isSingleMenu || next === modality) return;
+    const prev = modality;
+    setModality(next);
+    enqueueSave(
+      () => onAutoSave({ selectedModality: next }),
+      () => setModality(prev)
+    );
   };
 
   const handleToggleItem = (itemId: string, exclusiveItemIds?: string[]) => {
@@ -116,24 +167,102 @@ export const CateringMenuView: React.FC<CateringMenuViewProps> = ({
     }
     selectedRef.current = next;
     setSelectedSet(next);
-    setSaveError('');
     const snapshot = Array.from(next);
-    pendingSavesRef.current += 1;
-    setSaving(true);
-    saveChainRef.current = saveChainRef.current
-      .then(async () => {
-        await onAutoSave({ selectedItems: snapshot });
-        flashSaved();
-      })
-      .catch((err) => {
+    enqueueSave(
+      () => onAutoSave({ selectedItems: snapshot }),
+      () => {
         selectedRef.current = prev;
         setSelectedSet(prev);
-        setSaveError(err instanceof Error ? err.message : 'No se pudo guardar la selección.');
-      })
-      .finally(() => {
-        pendingSavesRef.current = Math.max(0, pendingSavesRef.current - 1);
-        setSaving(pendingSavesRef.current > 0);
+      }
+    );
+  };
+
+  const handleChangeQuantity = (itemId: string, delta: number) => {
+    if (!canEdit || !onSaveExt) return;
+    const current = quantities[itemId] ?? 0;
+    const nextVal = Math.max(0, current + delta);
+    if (nextVal === current && itemId in quantities) return;
+    const prevQuantities = { ...quantities };
+    setQuantities((prev) => ({ ...prev, [itemId]: nextVal }));
+    enqueueSave(
+      () => onSaveExt({ itemQuantities: { [itemId]: nextVal } }),
+      () => setQuantities(prevQuantities)
+    );
+  };
+
+  const saveSectionComment = (sectionId: string, rawText: string) => {
+    if (!canEdit || !onSaveExt) return;
+    const trimmed = rawText.trim();
+    const prevComments = { ...comments };
+    if (!trimmed) {
+      setComments((prev) => {
+        const copy = { ...prev };
+        delete copy[sectionId];
+        return copy;
       });
+      enqueueSave(
+        () => onSaveExt({ itemComments: { [sectionId]: null } }),
+        () => setComments(prevComments)
+      );
+      return;
+    }
+    setComments((prev) => ({ ...prev, [sectionId]: trimmed }));
+    enqueueSave(
+      () => onSaveExt({ itemComments: { [sectionId]: trimmed } }),
+      () => setComments(prevComments)
+    );
+  };
+
+  const handleCommentDraftChange = (sectionId: string, value: string) => {
+    setCommentDrafts((prev) => ({ ...prev, [sectionId]: value }));
+    if (commentTimersRef.current[sectionId]) {
+      window.clearTimeout(commentTimersRef.current[sectionId]);
+    }
+    commentTimersRef.current[sectionId] = window.setTimeout(() => {
+      saveSectionComment(sectionId, value);
+    }, 650);
+  };
+
+  const handleOpenCommentInput = (sectionId: string) => {
+    setCommentDrafts((prev) => ({
+      ...prev,
+      [sectionId]: prev[sectionId] !== undefined ? prev[sectionId] : comments[sectionId] || '',
+    }));
+    setOpenCommentSections((prev) => {
+      const next = new Set(prev);
+      next.add(sectionId);
+      return next;
+    });
+  };
+
+  const handleCloseCommentInput = (sectionId: string, flush = false) => {
+    if (commentTimersRef.current[sectionId]) {
+      window.clearTimeout(commentTimersRef.current[sectionId]);
+    }
+    const draft = commentDrafts[sectionId] ?? comments[sectionId] ?? '';
+    if (flush) saveSectionComment(sectionId, draft);
+    setOpenCommentSections((prev) => {
+      const next = new Set(prev);
+      next.delete(sectionId);
+      return next;
+    });
+  };
+
+  const handleDeleteComment = (sectionId: string) => {
+    if (commentTimersRef.current[sectionId]) {
+      window.clearTimeout(commentTimersRef.current[sectionId]);
+    }
+    setCommentDrafts((prev) => {
+      const copy = { ...prev };
+      delete copy[sectionId];
+      return copy;
+    });
+    setOpenCommentSections((prev) => {
+      const next = new Set(prev);
+      next.delete(sectionId);
+      return next;
+    });
+    saveSectionComment(sectionId, '');
   };
 
   const selectedSummary = useMemo(() => {
@@ -144,11 +273,33 @@ export const CateringMenuView: React.FC<CateringMenuViewProps> = ({
       title: string;
       isGroup: boolean;
       note?: string;
-      items: { id: string; label: string }[];
+      items: { id: string; label: string; qty?: number; pendingQty?: boolean }[];
     }[] = [];
 
     for (const section of menuDef.sections) {
-      if (section.selectableAsGroup) {
+      const isQtySection = vendorKey === 'pepi' && PEPI_QUANTITY_SECTION_IDS.has(section.id);
+      if (isQtySection) {
+        const activeItems = section.items
+          .filter((item) => (quantities[item.id] ?? 0) > 0 || (selectedSet.has(item.id) && !(item.id in quantities)))
+          .map((item) => {
+            const hasQty = item.id in quantities;
+            return {
+              id: item.id,
+              label: item.title ? item.title : item.description,
+              qty: hasQty ? quantities[item.id] : undefined,
+              pendingQty: selectedSet.has(item.id) && !hasQty,
+            };
+          });
+        if (activeItems.length > 0) {
+          entries.push({
+            sectionId: section.id,
+            groupTitle: section.groupTitle,
+            title: section.title,
+            isGroup: false,
+            items: activeItems,
+          });
+        }
+      } else if (section.selectableAsGroup) {
         const groupKey = section.groupSelectionId || `${section.id}_group`;
         if (selectedSet.has(groupKey)) {
           entries.push({
@@ -179,7 +330,7 @@ export const CateringMenuView: React.FC<CateringMenuViewProps> = ({
       }
     }
     return entries;
-  }, [menuDef, selectedSet]);
+  }, [menuDef, selectedSet, quantities, vendorKey]);
 
   const totalSelectedCount = useMemo(
     () =>
@@ -192,7 +343,7 @@ export const CateringMenuView: React.FC<CateringMenuViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Modality question shown only the first time (before any modality is set) */}
+      {/* Modality question shown only the first time */}
       {!isSingleMenu && !modality && (
         <div className="rounded-2xl border border-[#E4E6E3] bg-[#F7F8F5] px-4 py-4 sm:px-6 sm:py-5">
           {canEdit ? (
@@ -232,17 +383,15 @@ export const CateringMenuView: React.FC<CateringMenuViewProps> = ({
         </div>
       )}
 
-      {/* Save feedback */}
       {saveError && (
         <div className="rounded-xl border border-[#E5C6C3] bg-[#FDF2F1] px-4 py-2.5 text-xs text-[#8F3D38]">
           {saveError}
         </div>
       )}
 
-      {/* Menu body */}
       {menuDef && (
         <div className="space-y-6">
-          {/* Header title mirroring PDF + discreet three-dots menu to switch modality */}
+          {/* Header title */}
           <div className="flex items-center justify-between gap-3 border-b border-[#E4E6E3] pb-3">
             <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 min-w-0">
               <h4 className="text-base sm:text-lg font-medium tracking-[-0.01em] text-[#111111]">
@@ -313,13 +462,23 @@ export const CateringMenuView: React.FC<CateringMenuViewProps> = ({
           </div>
 
           {menuDef.sections.map((section) => {
+            const hideCheckboxes =
+              (vendorKey === 'meet' || vendorKey === 'madero') &&
+              NO_CHECKBOX_SECTION_IDS.has(section.id);
+            const isQtySection =
+              vendorKey === 'pepi' && PEPI_QUANTITY_SECTION_IDS.has(section.id);
             const isGroup = Boolean(section.selectableAsGroup);
             const groupKey = section.groupSelectionId || `${section.id}_group`;
-            const groupChecked = isGroup ? selectedSet.has(groupKey) : false;
+            const groupChecked = isGroup && !hideCheckboxes ? selectedSet.has(groupKey) : false;
             const groupCheckboxId = `menu_grp_${vendorKey}_${section.id}_${groupKey}`;
 
+            const savedComment = comments[section.id] || '';
+            const isCommentOpen = openCommentSections.has(section.id);
+            const commentDraft =
+              commentDrafts[section.id] !== undefined ? commentDrafts[section.id] : savedComment;
+
             return (
-              <section key={section.id} className="space-y-2.5">
+              <section key={section.id} className="space-y-2">
                 {section.groupTitle && (
                   <p className="pt-2 text-xs font-semibold uppercase tracking-[0.08em] text-[#111111]">
                     {section.groupTitle}
@@ -331,7 +490,7 @@ export const CateringMenuView: React.FC<CateringMenuViewProps> = ({
                     isGroup && groupChecked ? 'bg-[#F1F3EE]/35' : 'bg-white'
                   }`}
                 >
-                  {isGroup ? (
+                  {isGroup && !hideCheckboxes ? (
                     <label
                       htmlFor={groupCheckboxId}
                       className={`flex items-start justify-between gap-4 border-b border-[#E4E6E3] px-4 py-3 sm:px-5 transition-colors ${
@@ -407,6 +566,71 @@ export const CateringMenuView: React.FC<CateringMenuViewProps> = ({
                         </li>
                       ))}
                     </ul>
+                  ) : isQtySection ? (
+                    /* Item 04: Pepi integer quantity steppers for Perniles, Braseados & Tablas */
+                    <ul className="divide-y divide-[#E4E6E3]">
+                      {section.items.map((item) => {
+                        const hasQty = item.id in quantities;
+                        const qty = hasQty ? quantities[item.id] : 0;
+                        const wasCheckedWithoutQty = selectedSet.has(item.id) && !hasQty;
+                        const highlighted = qty > 0 || wasCheckedWithoutQty;
+                        return (
+                          <li
+                            key={`${section.id}_${item.id}`}
+                            className={`flex items-center justify-between gap-4 px-4 py-3 sm:px-5 sm:py-3.5 transition-colors ${
+                              highlighted ? 'bg-[#F1F3EE]/55' : 'bg-white'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              {item.title && (
+                                <p className="text-xs sm:text-[13px] font-semibold text-[#111111] leading-snug">
+                                  {item.title}
+                                </p>
+                              )}
+                              <p className="text-xs sm:text-[13px] text-[#232323] leading-relaxed whitespace-pre-line">
+                                {item.description}
+                              </p>
+                              {wasCheckedWithoutQty && (
+                                <p className="text-[11px] font-medium text-[#8A6823]">
+                                  Falta definir cantidad (estaba seleccionado previamente)
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="shrink-0">
+                              {canEdit ? (
+                                <div className="inline-flex items-center gap-1 rounded-full border border-[#D2D6D0] bg-white px-1 py-0.5">
+                                  <button
+                                    type="button"
+                                    disabled={qty <= 0}
+                                    onClick={() => handleChangeQuantity(item.id, -1)}
+                                    aria-label="Disminuir cantidad"
+                                    className="flex h-6 w-6 items-center justify-center rounded-full text-[#232323] hover:bg-[#F1F3EE] disabled:opacity-35"
+                                  >
+                                    <Minus className="h-3 w-3" />
+                                  </button>
+                                  <span className="min-w-[26px] text-center text-xs font-semibold tabular-nums text-[#111111]">
+                                    {qty}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleChangeQuantity(item.id, 1)}
+                                    aria-label="Aumentar cantidad"
+                                    className="flex h-6 w-6 items-center justify-center rounded-full text-[#232323] hover:bg-[#F1F3EE]"
+                                  >
+                                    <Plus className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <span className="inline-flex items-center rounded-full border border-[#E4E6E3] bg-[#F8F9F7] px-3 py-1 text-xs font-semibold tabular-nums text-[#111111]">
+                                  {qty}
+                                </span>
+                              )}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
                   ) : (
                     <ul className="divide-y divide-[#E4E6E3]">
                       {section.items.map((item) => {
@@ -416,13 +640,13 @@ export const CateringMenuView: React.FC<CateringMenuViewProps> = ({
                           <li
                             key={`${section.id}_${item.id}`}
                             className={`transition-colors ${
-                              checked ? 'bg-[#F1F3EE]/55' : 'bg-white'
-                            } ${canEdit ? 'hover:bg-[#F7F8F5]' : ''}`}
+                              checked && !hideCheckboxes ? 'bg-[#F1F3EE]/55' : 'bg-white'
+                            } ${canEdit && !hideCheckboxes ? 'hover:bg-[#F7F8F5]' : ''}`}
                           >
                             <label
-                              htmlFor={checkboxId}
+                              htmlFor={hideCheckboxes ? undefined : checkboxId}
                               className={`flex items-start justify-between gap-4 px-4 py-3 sm:px-5 sm:py-3.5 ${
-                                canEdit ? 'cursor-pointer' : 'cursor-default'
+                                canEdit && !hideCheckboxes ? 'cursor-pointer' : 'cursor-default'
                               }`}
                             >
                               <div className="min-w-0 flex-1 space-y-1">
@@ -436,27 +660,29 @@ export const CateringMenuView: React.FC<CateringMenuViewProps> = ({
                                 </p>
                               </div>
 
-                              <div className="pt-0.5 shrink-0">
-                                <input
-                                  id={checkboxId}
-                                  type="checkbox"
-                                  checked={checked}
-                                  disabled={!canEdit}
-                                  onChange={() =>
-                                    handleToggleItem(
-                                      item.id,
-                                      section.singleSelect || /\bprincipal\b/i.test(section.title)
-                                        ? section.items.map((it) => it.id)
-                                        : undefined
-                                    )
-                                  }
-                                  className={`h-4 w-4 rounded-[3px] border border-[#B8BEB4] accent-[#5A684C] ${
-                                    canEdit
-                                      ? 'cursor-pointer'
-                                      : 'cursor-default pointer-events-none opacity-90'
-                                  }`}
-                                />
-                              </div>
+                              {!hideCheckboxes && (
+                                <div className="pt-0.5 shrink-0">
+                                  <input
+                                    id={checkboxId}
+                                    type="checkbox"
+                                    checked={checked}
+                                    disabled={!canEdit}
+                                    onChange={() =>
+                                      handleToggleItem(
+                                        item.id,
+                                        section.singleSelect || /\bprincipal\b/i.test(section.title)
+                                          ? section.items.map((it) => it.id)
+                                          : undefined
+                                      )
+                                    }
+                                    className={`h-4 w-4 rounded-[3px] border border-[#B8BEB4] accent-[#5A684C] ${
+                                      canEdit
+                                        ? 'cursor-pointer'
+                                        : 'cursor-default pointer-events-none opacity-90'
+                                    }`}
+                                  />
+                                </div>
+                              )}
                             </label>
                           </li>
                         );
@@ -464,11 +690,79 @@ export const CateringMenuView: React.FC<CateringMenuViewProps> = ({
                     </ul>
                   )}
                 </div>
+
+                {/* Item 02: Per-section comment control (zero empty space reserved when empty & closed) */}
+                {isCommentOpen && canEdit ? (
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <input
+                      type="text"
+                      autoFocus
+                      value={commentDraft}
+                      maxLength={1000}
+                      onChange={(e) => handleCommentDraftChange(section.id, e.target.value)}
+                      onBlur={() => handleCloseCommentInput(section.id, true)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleCloseCommentInput(section.id, true);
+                        } else if (e.key === 'Escape') {
+                          handleCloseCommentInput(section.id, false);
+                        }
+                      }}
+                      placeholder="Escribí un comentario para este recuadro..."
+                      className="h-8 flex-1 rounded-full border border-[#D2D6D0] bg-white px-3.5 text-xs text-[#111111] placeholder:text-[#727570] focus:border-[#6F7E60] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        handleDeleteComment(section.id);
+                      }}
+                      aria-label="Eliminar comentario"
+                      className="rounded-full p-1.5 text-[#727570] hover:bg-[#FDF2F1] hover:text-[#8F3D38]"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : savedComment ? (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E4E6E3] bg-[#F8F9F7] px-3 py-1.5 text-xs">
+                    <p className="text-[#232323] min-w-0 flex-1 break-words">{savedComment}</p>
+                    {canEdit && onSaveExt && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenCommentInput(section.id)}
+                          className="text-[11px] font-medium text-[#5A684C] hover:underline"
+                        >
+                          Editar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteComment(section.id)}
+                          aria-label="Eliminar comentario"
+                          className="text-[#727570] hover:text-[#8F3D38]"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : canEdit && onSaveExt ? (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenCommentInput(section.id)}
+                      className="text-[11px] font-medium text-[#727570] hover:text-[#5A684C] transition"
+                    >
+                      + Agregar comentario
+                    </button>
+                  </div>
+                ) : null}
               </section>
             );
           })}
 
-          {/* Summary of checked items at the very end */}
+          {/* Summary of checked items & quantities */}
           <section className="pt-2">
             <div className="rounded-2xl border border-[#D2D6D0] bg-[#F7F8F5] overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E6E3] px-4 py-3 sm:px-5">
@@ -511,7 +805,10 @@ export const CateringMenuView: React.FC<CateringMenuViewProps> = ({
                           <div className="min-w-0 flex-1">
                             <span>Conjunto completo incluido</span>
                             {entry.note && (
-                              <span className="text-[#525550]"> — {entry.note.replace(/\s*·?\s*Incluye:\s*$/i, '')}</span>
+                              <span className="text-[#525550]">
+                                {' '}
+                                — {entry.note.replace(/\s*·?\s*Incluye:\s*$/i, '')}
+                              </span>
                             )}
                           </div>
                         </div>
@@ -523,7 +820,19 @@ export const CateringMenuView: React.FC<CateringMenuViewProps> = ({
                               className="flex items-start gap-2 text-xs sm:text-[13px] text-[#111111] leading-snug"
                             >
                               <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#5A684C]" />
-                              <span className="min-w-0 flex-1">{item.label}</span>
+                              <span className="min-w-0 flex-1">
+                                {item.label}
+                                {typeof item.qty === 'number' && (
+                                  <span className="ml-2 font-semibold text-[#5A684C] tabular-nums">
+                                    × {item.qty}
+                                  </span>
+                                )}
+                                {item.pendingQty && (
+                                  <span className="ml-2 text-[11px] font-medium text-[#8A6823]">
+                                    (Falta definir cantidad)
+                                  </span>
+                                )}
+                              </span>
                             </li>
                           ))}
                         </ul>
