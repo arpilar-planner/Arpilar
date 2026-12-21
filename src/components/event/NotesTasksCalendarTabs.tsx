@@ -133,6 +133,25 @@ export const NotesTab: React.FC<{
     }
   };
 
+  const handleDeleteNote = async (note: SharedNote) => {
+    if (!window.confirm('¿Querés eliminar esta nota?')) return;
+    setSaving(true);
+    setError('');
+    setStatusMsg('');
+    try {
+      await apiFetch(`/api/events/${eventId}/notes/${note.id}`, {
+        method: 'DELETE',
+      });
+      if (editingNote?.id === note.id) setEditingNote(null);
+      setStatusMsg('Nota eliminada');
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo eliminar la nota.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const renderNoteCard = (n: SharedNote, readOnly = false) => {
     const isCoupleNote = n.section === 'couple';
     const allowEdit = !readOnly && canEdit && canEditNote(n);
@@ -154,16 +173,27 @@ export const NotesTab: React.FC<{
             })}
           </span>
           {allowEdit && editingNote?.id !== n.id && (
-            <button
-              type="button"
-              onClick={() => {
-                setEditingNote(n);
-                setEditContent(n.content);
-              }}
-              className="font-medium text-[#232323] hover:text-[#111111] hover:underline"
-            >
-              Editar
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingNote(n);
+                  setEditContent(n.content);
+                }}
+                className="font-medium text-[#232323] hover:text-[#111111] hover:underline"
+              >
+                Editar
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDeleteNote(n)}
+                disabled={saving}
+                aria-label="Eliminar nota"
+                className="text-[#727570] hover:text-[#8F3D38] transition"
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
+            </div>
           )}
         </div>
 

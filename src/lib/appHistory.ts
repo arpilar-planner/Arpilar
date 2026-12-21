@@ -44,6 +44,8 @@ const VALID_FOLDERS: readonly FolderTabId[] = [
   'ceremonia',
   'proveedores',
   'salon',
+  'timing',
+  'layout',
 ];
 
 const INTERNAL_PARAMS = ['section', 'event', 'tab', 'folder', 'menu'] as const;

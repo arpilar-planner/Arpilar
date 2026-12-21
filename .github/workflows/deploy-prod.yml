@@ -106,7 +106,7 @@ jobs:
 
       - name: Production frontend build (vite build)
         env:
-          VITE_PUBLIC_APP_URL: ${{ vars.VITE_PUBLIC_APP_URL || '' }}
+          VITE_PUBLIC_APP_URL: ${{ vars.VITE_PUBLIC_APP_URL || 'https://arpilar.app' }}
         run: bun run build
 
       - name: Run isolated SQLite persistence & guard tests
@@ -137,6 +137,8 @@ jobs:
     needs: [verify-and-build]
     runs-on: ubuntu-latest
     environment: production
+    env:
+      GEMINI_SECRET_REF: ${{ vars.GEMINI_SECRET_REF }}
     permissions:
       contents: read
       id-token: write
@@ -180,7 +182,6 @@ jobs:
           SERVICE_URL="$(printf '%s' "${SERVICE_JSON}" | jq -r '.status.url // empty')"
           PREVIOUS_REV="$(printf '%s' "${SERVICE_JSON}" | jq -r '
             ([.status.traffic[]? | select((.percent // 0) == 100 and (.revisionName // "") != "") | .revisionName][0])
-            // .status.latestReadyRevisionName
             // empty
           ')"
 
@@ -189,6 +190,11 @@ jobs:
             exit 1
           fi
 
+          if ! [[ "$GEMINI_SECRET_REF" =~ ^[a-zA-Z0-9_-]+:[1-9][0-9]*$ ]]; then
+            echo "::error::Configurá GEMINI_SECRET_REF con nombre:versión de Secret Manager para el asistente."
+            exit 1
+          fi
+          curl -fsS --max-time 20 "$SERVICE_URL/api/auth/me" | jq -e '.hasAnyUsers == true and .persistenceBlocked != true and .maintenanceMode == false' >/dev/null
           AR_REPO="${{ vars.AR_REPOSITORY }}"
           if [ -z "${AR_REPO}" ]; then
             AR_REPO="arpilar-planner"
@@ -212,7 +218,7 @@ jobs:
       - name: Build and push immutable Docker image
         env:
           IMAGE_URI: ${{ steps.preflight.outputs.image_uri }}
-          VITE_PUBLIC_APP_URL: ${{ vars.VITE_PUBLIC_APP_URL || '' }}
+          VITE_PUBLIC_APP_URL: ${{ vars.VITE_PUBLIC_APP_URL || 'https://arpilar.app' }}
         run: |
           set -euo pipefail
           docker build \
@@ -221,7 +227,7 @@ jobs:
             .
           docker push "${IMAGE_URI}"
 
-      - name: Deploy candidate revision WITHOUT traffic (preserving existing prod config)
+      - name: Deploy candidate revision WITHOUT traffic (explicit production settings)
         id: deploy_canary
         env:
           IMAGE_URI: ${{ steps.preflight.outputs.image_uri }}
@@ -229,19 +235,16 @@ jobs:
           PREVIOUS_REV: ${{ steps.preflight.outputs.previous_rev }}
         run: |
           set -euo pipefail
-          # --update-env-vars y --update-secrets conservan cualquier variable/secreto adicional
-          # ya configurado en Cloud Run (por ejemplo VITE_PUBLIC_APP_URL, GEMINI_API_KEY, etc.).
-          # --add-cloudsql-instances asegura el socket existente sin quitar otros adjuntos.
-          # --no-traffic impide afectar a los usuarios hasta validar PostgreSQL y Cloud Storage reales.
+          # Configuración explícita, independiente de la última plantilla de AI Studio.
           gcloud run deploy "${CLOUD_RUN_SERVICE}" \
             --project="${GCP_PROJECT_ID}" \
             --region="${GCP_REGION}" \
             --image="${IMAGE_URI}" \
             --service-account="${RUNTIME_SERVICE_ACCOUNT}" \
             --port="${CONTAINER_PORT}" \
-            --add-cloudsql-instances="${CLOUD_SQL_INSTANCE}" \
-            --update-env-vars="APP_ENV=production,NODE_ENV=production,DATABASE_BACKEND=postgres,SQL_HOST=/cloudsql/${CLOUD_SQL_INSTANCE},SQL_DB_NAME=${SQL_DB_NAME},SQL_USER=${SQL_USER},STORAGE_BACKEND=gcs,GCS_BUCKET_NAME=${GCS_BUCKET_NAME},REQUIRE_EXPLICIT_SECRETS=true,ALLOW_LEGACY_STARTUP_REWRITES=false" \
-            --update-secrets="SQL_PASSWORD=${SECRET_SQL_PASSWORD_REF},SESSION_SECRET=${SECRET_SESSION_REF},INVITE_SIGNING_SECRET=${SECRET_INVITE_SIGNING_REF}" \
+            --set-cloudsql-instances="${CLOUD_SQL_INSTANCE}" \
+            --set-env-vars="SQL_PORT=5432,SQL_SSL=false,SQL_POOL_MAX=8,APP_INSTALLATION_ID=arpilar-planner-prod-629136629886,APP_INSTALLATION_INITIALIZED=true,ALLOW_FIRST_RUN_BOOTSTRAP=false,APP_URL=https://arpilar.app,VITE_PUBLIC_APP_URL=https://arpilar.app,APP_ENV=production,NODE_ENV=production,DATABASE_BACKEND=postgres,SQL_HOST=/cloudsql/${CLOUD_SQL_INSTANCE},SQL_DB_NAME=${SQL_DB_NAME},SQL_USER=${SQL_USER},STORAGE_BACKEND=gcs,GCS_BUCKET_NAME=${GCS_BUCKET_NAME},REQUIRE_EXPLICIT_SECRETS=true,ALLOW_LEGACY_STARTUP_REWRITES=false" \
+            --set-secrets="GEMINI_API_KEY=${GEMINI_SECRET_REF},SQL_PASSWORD=${SECRET_SQL_PASSWORD_REF},SESSION_SECRET=${SECRET_SESSION_REF},INVITE_SIGNING_SECRET=${SECRET_INVITE_SIGNING_REF}" \
             --no-traffic \
             --tag="candidate" \
             --revision-suffix="${REVISION_SUFFIX}" \
@@ -317,6 +320,12 @@ jobs:
               getVal("SQL_USER") == $db_user and
               getVal("GCS_BUCKET_NAME") == $bucket and
               getVal("SQL_HOST") == $sql_host and
+              getVal("APP_ENV") == "production" and
+              getVal("SQL_PORT") == "5432" and
+              getVal("SQL_POOL_MAX") == "8" and
+              getVal("APP_INSTALLATION_ID") == "arpilar-planner-prod-629136629886" and
+              getVal("ALLOW_FIRST_RUN_BOOTSTRAP") == "false" and
+              isSecretRef("GEMINI_API_KEY") and
               isSecretRef("SQL_PASSWORD") and
               isSecretRef("SESSION_SECRET") and
               isSecretRef("INVITE_SIGNING_SECRET")
@@ -340,7 +349,7 @@ jobs:
             HTTP_CODE="$(curl -sS -o /tmp/candidate_me.json -w '%{http_code}' --max-time 20 "${CANDIDATE_URL}/api/auth/me" || echo "000")"
             echo "Intento ${attempt}/10 -> GET /api/auth/me HTTP ${HTTP_CODE}"
             if [ "${HTTP_CODE}" = "200" ]; then
-              if jq -e '(.persistenceBlocked != true) and (.hasAnyUsers == true)' /tmp/candidate_me.json > /dev/null; then
+              if jq -e '(.persistenceBlocked != true) and (.hasAnyUsers == true) and (.maintenanceMode == false)' /tmp/candidate_me.json > /dev/null; then
                 OK="true"
                 break
               else
@@ -372,6 +381,10 @@ jobs:
           PREVIOUS_REV: ${{ steps.preflight.outputs.previous_rev }}
         run: |
           set -euo pipefail
+          gcloud run services describe "$CLOUD_RUN_SERVICE" --project="$GCP_PROJECT_ID" --region="$GCP_REGION" --format=json |
+            jq -e --arg old "$PREVIOUS_REV" --arg new "$CANDIDATE_REV" '
+              any(.status.traffic[]; .revisionName==$old and .percent==100) and
+              any(.status.traffic[]; .revisionName==$new and .tag=="candidate" and (.percent // 0)==0)' >/dev/null
           gcloud run services update-traffic "${CLOUD_RUN_SERVICE}" \
             --project="${GCP_PROJECT_ID}" \
             --region="${GCP_REGION}" \
@@ -392,7 +405,7 @@ jobs:
             exit 1
           fi
           ME_CODE="$(curl -sS -o /tmp/live_me.json -w '%{http_code}' --max-time 20 "${SERVICE_URL}/api/auth/me")"
-          if [ "${ME_CODE}" != "200" ] || ! jq -e '(.persistenceBlocked != true) and (.hasAnyUsers == true)' /tmp/live_me.json > /dev/null; then
+          if [ "${ME_CODE}" != "200" ] || ! jq -e '(.persistenceBlocked != true) and (.hasAnyUsers == true) and (.maintenanceMode == false)' /tmp/live_me.json > /dev/null; then
             echo "::error::Smoke test post-tráfico falló en /api/auth/me (HTTP ${ME_CODE})."
             exit 1
           fi
@@ -490,7 +503,6 @@ jobs:
           SERVICE_URL="$(printf '%s' "${SERVICE_JSON}" | jq -r '.status.url // empty')"
           CURRENT_REV="$(printf '%s' "${SERVICE_JSON}" | jq -r '
             ([.status.traffic[]? | select((.percent // 0) == 100 and (.revisionName // "") != "") | .revisionName][0])
-            // .status.latestReadyRevisionName
             // empty
           ')"
 
@@ -541,7 +553,7 @@ jobs:
             --quiet
 
           ME_CODE="$(curl -sS -o /tmp/rollback_me.json -w '%{http_code}' --max-time 20 "${SERVICE_URL}/api/auth/me")"
-          if [ "${ME_CODE}" != "200" ] || ! jq -e '(.persistenceBlocked != true) and (.hasAnyUsers == true)' /tmp/rollback_me.json > /dev/null; then
+          if [ "${ME_CODE}" != "200" ] || ! jq -e '(.persistenceBlocked != true) and (.hasAnyUsers == true) and (.maintenanceMode == false)' /tmp/rollback_me.json > /dev/null; then
             echo "::error::Verificación posterior al rollback falló (HTTP ${ME_CODE}). Revisá Cloud Run de inmediato."
             exit 1
           fi
