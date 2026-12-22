@@ -269,6 +269,7 @@ export const AdminTeamPortal: React.FC<AdminTeamPortalProps> = ({
   // Filters for Administración / Paneo general
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | EventStatus>('all');
+  const [yearFilter, setYearFilter] = useState('all');
   const [venueFilter, setVenueFilter] = useState('all');
   const [plannerFilter, setPlannerFilter] = useState('all');
   const [typeFilter, setTypeFilter] = useState<'all' | EventType>('all');
@@ -708,22 +709,50 @@ export const AdminTeamPortal: React.FC<AdminTeamPortalProps> = ({
     });
   }, [myAssignedEvents, myEventsSearch, myEventsStatus]);
 
+  const eventYearOptions = useMemo(() => {
+    const years = new Set<string>();
+    const currentYear = String(new Date().getFullYear());
+    years.add(currentYear);
+    for (const ev of events) {
+      const y = (ev.startAt || '').slice(0, 4);
+      if (/^\d{4}$/.test(y)) years.add(y);
+    }
+    return Array.from(years).sort((a, b) => Number(b) - Number(a));
+  }, [events]);
+
   const filteredEvents = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const normArea = (val: string) => {
+      const clean = (val || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim();
+      return clean === 'bodega' ? 'bosque' : clean;
+    };
     return events.filter((ev) => {
       if (statusFilter !== 'all' && ev.status !== statusFilter) return false;
-      if (venueFilter !== 'all' && ev.venueId !== venueFilter) return false;
+      if (yearFilter !== 'all' && (ev.startAt || '').slice(0, 4) !== yearFilter) return false;
+      if (venueFilter !== 'all') {
+        if (venueFilter.includes('::')) {
+          const [targetVenueId, targetArea] = venueFilter.split('::');
+          if (ev.venueId !== targetVenueId) return false;
+          if (normArea(ev.venueArea || '') !== normArea(targetArea || '')) return false;
+        } else if (ev.venueId !== venueFilter) {
+          return false;
+        }
+      }
       if (plannerFilter === 'unassigned' && ev.plannerId) return false;
       if (plannerFilter !== 'all' && plannerFilter !== 'unassigned' && ev.plannerId !== plannerFilter)
         return false;
       if (typeFilter !== 'all' && ev.eventType !== typeFilter) return false;
       if (q) {
-        const hay = `${ev.code} ${ev.name} ${ev.venueName} ${ev.plannerName} ${ev.salesExecutive}`.toLowerCase();
+        const hay = `${ev.code} ${ev.name} ${ev.venueName} ${ev.venueArea || ''} ${ev.plannerName} ${ev.salesExecutive}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [events, search, statusFilter, venueFilter, plannerFilter, typeFilter]);
+  }, [events, search, statusFilter, yearFilter, venueFilter, plannerFilter, typeFilter]);
 
   const plannerStats = useMemo(() => {
     const active = teamAllUsers.filter((p) => p.active).length;
@@ -1681,12 +1710,28 @@ export const AdminTeamPortal: React.FC<AdminTeamPortalProps> = ({
                 {(() => {
                   const activeFilterCount =
                     (statusFilter !== 'all' ? 1 : 0) +
+                    (yearFilter !== 'all' ? 1 : 0) +
                     (venueFilter !== 'all' ? 1 : 0) +
                     (plannerFilter !== 'all' ? 1 : 0) +
                     (typeFilter !== 'all' ? 1 : 0);
 
+                  const formatVenueAreaLabel = (venueName: string, area: string) => {
+                    const vn = venueName
+                      .normalize('NFD')
+                      .replace(/[\u0300-\u036f]/g, '')
+                      .toLowerCase();
+                    const ar = area
+                      .normalize('NFD')
+                      .replace(/[\u0300-\u036f]/g, '')
+                      .toLowerCase();
+                    if (vn.includes('espacio mendoza') && ar === 'posada') {
+                      return 'Posada Espacio Mendoza';
+                    }
+                    return `${venueName} · ${area}`;
+                  };
+
                   return (
-                    <div className="space-y-2 sm:space-y-0 sm:grid sm:gap-3 sm:grid-cols-2 lg:grid-cols-6">
+                    <div className="space-y-2 sm:space-y-0 sm:grid sm:gap-2.5 sm:grid-cols-2 lg:grid-cols-7">
                       <div className="flex items-center gap-1.5 sm:col-span-2 lg:col-span-2">
                         <div className="relative flex-1 min-w-0">
                           <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 sm:h-4 sm:w-4 text-[#727570]" />
@@ -1725,28 +1770,55 @@ export const AdminTeamPortal: React.FC<AdminTeamPortalProps> = ({
                         <select
                           value={statusFilter}
                           onChange={(e) => setStatusFilter(e.target.value as 'all' | EventStatus)}
-                          className="h-8 sm:h-10 w-full min-w-0 rounded-lg sm:rounded-xl border border-[#D2D6D0] bg-white px-2 sm:px-3 text-[11px] sm:text-xs text-[#111111] focus:border-[#6F7E60] focus:outline-none"
+                          aria-label="Filtrar por estado"
+                          className="h-8 sm:h-10 w-full min-w-0 rounded-lg sm:rounded-xl border border-[#D2D6D0] bg-white px-2 sm:px-2.5 text-[11px] sm:text-xs text-[#111111] focus:border-[#6F7E60] focus:outline-none"
                         >
                           <option value="all">Todos los estados</option>
                           <option value="en_proceso">En proceso</option>
                           <option value="finalizado">Finalizados</option>
                         </select>
                         <select
-                          value={venueFilter}
-                          onChange={(e) => setVenueFilter(e.target.value)}
-                          className="h-8 sm:h-10 w-full min-w-0 rounded-lg sm:rounded-xl border border-[#D2D6D0] bg-white px-2 sm:px-3 text-[11px] sm:text-xs text-[#111111] focus:border-[#6F7E60] focus:outline-none"
+                          value={yearFilter}
+                          onChange={(e) => setYearFilter(e.target.value)}
+                          aria-label="Filtrar por año"
+                          className="h-8 sm:h-10 w-full min-w-0 rounded-lg sm:rounded-xl border border-[#D2D6D0] bg-white px-2 sm:px-2.5 text-[11px] sm:text-xs text-[#111111] focus:border-[#6F7E60] focus:outline-none"
                         >
-                          <option value="all">Todos los salones</option>
-                          {venues.map((v) => (
-                            <option key={v.id} value={v.id}>
-                              {v.name}
+                          <option value="all">Todos los años</option>
+                          {eventYearOptions.map((year) => (
+                            <option key={year} value={year}>
+                              {year}
                             </option>
                           ))}
                         </select>
                         <select
+                          value={venueFilter}
+                          onChange={(e) => setVenueFilter(e.target.value)}
+                          aria-label="Filtrar por salón"
+                          className="h-8 sm:h-10 w-full min-w-0 rounded-lg sm:rounded-xl border border-[#D2D6D0] bg-white px-2 sm:px-2.5 text-[11px] sm:text-xs text-[#111111] focus:border-[#6F7E60] focus:outline-none"
+                        >
+                          <option value="all">Todos los salones</option>
+                          {venues.map((v) =>
+                            v.areas && v.areas.length > 0 ? (
+                              <optgroup key={v.id} label={v.name}>
+                                <option value={v.id}>{v.name} (todos)</option>
+                                {v.areas.map((area) => (
+                                  <option key={`${v.id}::${area}`} value={`${v.id}::${area}`}>
+                                    {formatVenueAreaLabel(v.name, area)}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            ) : (
+                              <option key={v.id} value={v.id}>
+                                {v.name}
+                              </option>
+                            )
+                          )}
+                        </select>
+                        <select
                           value={plannerFilter}
                           onChange={(e) => setPlannerFilter(e.target.value)}
-                          className="h-8 sm:h-10 w-full min-w-0 rounded-lg sm:rounded-xl border border-[#D2D6D0] bg-white px-2 sm:px-3 text-[11px] sm:text-xs text-[#111111] focus:border-[#6F7E60] focus:outline-none"
+                          aria-label="Filtrar por planner"
+                          className="h-8 sm:h-10 w-full min-w-0 rounded-lg sm:rounded-xl border border-[#D2D6D0] bg-white px-2 sm:px-2.5 text-[11px] sm:text-xs text-[#111111] focus:border-[#6F7E60] focus:outline-none"
                         >
                           <option value="all">Todas las planners</option>
                           <option value="unassigned">Sin asignar</option>
@@ -1759,7 +1831,8 @@ export const AdminTeamPortal: React.FC<AdminTeamPortalProps> = ({
                         <select
                           value={typeFilter}
                           onChange={(e) => setTypeFilter(e.target.value as 'all' | EventType)}
-                          className="h-8 sm:h-10 w-full min-w-0 rounded-lg sm:rounded-xl border border-[#D2D6D0] bg-white px-2 sm:px-3 text-[11px] sm:text-xs text-[#111111] focus:border-[#6F7E60] focus:outline-none"
+                          aria-label="Filtrar por tipo de evento"
+                          className="h-8 sm:h-10 w-full min-w-0 rounded-lg sm:rounded-xl border border-[#D2D6D0] bg-white px-2 sm:px-2.5 text-[11px] sm:text-xs text-[#111111] focus:border-[#6F7E60] focus:outline-none"
                         >
                           <option value="all">Todos los tipos</option>
                           {EVENT_TYPE_OPTIONS.map((t) => (
@@ -1775,6 +1848,7 @@ export const AdminTeamPortal: React.FC<AdminTeamPortalProps> = ({
                               type="button"
                               onClick={() => {
                                 setStatusFilter('all');
+                                setYearFilter('all');
                                 setVenueFilter('all');
                                 setPlannerFilter('all');
                                 setTypeFilter('all');
@@ -2093,29 +2167,27 @@ export const AdminTeamPortal: React.FC<AdminTeamPortalProps> = ({
                     </button>
                   </div>
 
-                  {myEventsViewMode === 'cards' && (
-                    <div className="flex items-center gap-1 rounded-full bg-[#F4F5F4] p-1">
-                      {(
-                        [
-                          { id: 'en_proceso', label: `En proceso (${myActiveEventsCount})` },
-                          { id: 'finalizado', label: `Finalizados (${myFinishedEventsCount})` },
-                        ] as const
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setMyEventsStatus(opt.id)}
-                          className={`rounded-full px-3 py-1 sm:px-3.5 sm:py-1.5 text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums ${
-                            myEventsStatus === opt.id
-                              ? 'bg-[#111111] text-white'
-                              : 'text-[#232323] hover:text-[#111111]'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  <div className="flex items-center gap-1 rounded-full bg-[#F4F5F4] p-1">
+                    {(
+                      [
+                        { id: 'en_proceso', label: `En proceso (${myActiveEventsCount})` },
+                        { id: 'finalizado', label: `Finalizados (${myFinishedEventsCount})` },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setMyEventsStatus(opt.id)}
+                        className={`rounded-full px-3 py-1 sm:px-3.5 sm:py-1.5 text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                          myEventsStatus === opt.id
+                            ? 'bg-[#111111] text-white'
+                            : 'text-[#232323] hover:text-[#111111]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
@@ -2124,6 +2196,7 @@ export const AdminTeamPortal: React.FC<AdminTeamPortalProps> = ({
                 <MyEventsTableView
                   events={myAssignedEvents}
                   searchQuery={myEventsSearch}
+                  statusFilter={myEventsStatus}
                   onOpenEvent={onOpenEvent}
                   showObservationsColumn
                 />

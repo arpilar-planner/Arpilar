@@ -101,6 +101,7 @@ export default function App() {
   const [requiresBootstrapSecret, setRequiresBootstrapSecret] = useState(false);
   const [maintenanceMode, setMaintenanceMode] = useState(false);
   const [maintenanceMessage, setMaintenanceMessage] = useState('');
+  const [persistenceBlocked, setPersistenceBlocked] = useState(false);
   const [togglingMaintenance, setTogglingMaintenance] = useState(false);
   const [switchingViewAs, setSwitchingViewAs] = useState(false);
 
@@ -230,7 +231,7 @@ export default function App() {
     await loadAuthenticatedData(user);
   }, [user, loadAuthenticatedData]);
 
-  const forceMaintenanceLockout = useCallback((msg?: string) => {
+  const forceMaintenanceLockout = useCallback((msg?: string, blocked = false) => {
     setSessionToken(null);
     setUser(null);
     setEvents([]);
@@ -244,13 +245,14 @@ export default function App() {
     setNavState({ ...DEFAULT_APP_NAV });
     clearAppNavHistory();
     setMaintenanceMode(true);
+    setPersistenceBlocked(blocked);
     if (msg) setMaintenanceMessage(msg);
   }, []);
 
   useEffect(() => {
     const onMaintenance = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ message?: string }>).detail;
-      forceMaintenanceLockout(detail?.message);
+      const detail = (ev as CustomEvent<{ message?: string; persistenceBlocked?: boolean }>).detail;
+      forceMaintenanceLockout(detail?.message, Boolean(detail?.persistenceBlocked));
     };
     window.addEventListener(MAINTENANCE_EVENT, onMaintenance);
     return () => window.removeEventListener(MAINTENANCE_EVENT, onMaintenance);
@@ -315,6 +317,7 @@ export default function App() {
         setRequiresBootstrapSecret(Boolean(me.requiresBootstrapSecret));
         setMaintenanceMode(Boolean(me.maintenanceMode));
         setMaintenanceMessage(me.maintenanceMessage || '');
+        setPersistenceBlocked(false);
         if (me.user && (!me.maintenanceMode || me.user.role === 'admin' || me.user.impersonatingFromAdmin)) {
           setUser(me.user);
           await loadAuthenticatedData(me.user);
@@ -570,6 +573,7 @@ export default function App() {
           hasAnyUsers={hasAnyUsers}
           requiresBootstrapSecret={requiresBootstrapSecret}
           message={maintenanceMessage}
+          persistenceBlocked={persistenceBlocked}
           onAuthenticated={handleAuthenticated}
         />
         <OfflineIndicator />

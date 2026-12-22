@@ -8,6 +8,7 @@ interface MaintenanceScreenProps {
   hasAnyUsers: boolean;
   requiresBootstrapSecret?: boolean;
   message?: string;
+  persistenceBlocked?: boolean;
   onAuthenticated: (user: UserSession) => void;
 }
 
@@ -15,6 +16,7 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
   hasAnyUsers,
   requiresBootstrapSecret = false,
   message,
+  persistenceBlocked = false,
   onAuthenticated,
 }) => {
   const [showAdminAccess, setShowAdminAccess] = useState(false);
@@ -84,7 +86,19 @@ export const MaintenanceScreen: React.FC<MaintenanceScreenProps> = ({
           </div>
 
           <div className="border-t border-[#E4E6E3] pt-4">
-            {!showAdminAccess ? (
+            {persistenceBlocked ? (
+              <div className="space-y-3 text-left rounded-2xl border border-[#E4E6E3] bg-[#F7F8F6] px-4 py-3.5 text-xs leading-relaxed text-[#525550]">
+                <p className="font-medium text-[#111111]">
+                  Tus datos están protegidos
+                </p>
+                <p>
+                  El ingreso está pausado porque esta revisión se publicó sin la conexión configurada a PostgreSQL y Cloud Storage. No se borró ni modificó ningún usuario, evento ni archivo.
+                </p>
+                <p>
+                  Para restablecer el acceso, redirigí el tráfico en Cloud Run a la revisión estable anterior o publicá mediante el flujo <span className="font-medium text-[#111111]">Deploy Production (Cloud Run)</span> en GitHub Actions.
+                </p>
+              </div>
+            ) : !showAdminAccess ? (
               <button
                 type="button"
                 onClick={() => {
