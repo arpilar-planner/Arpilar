@@ -112,6 +112,7 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
           code?: string;
           currentRowVersion?: number;
           maintenanceMode?: boolean;
+          persistenceBlocked?: boolean;
         };
         if (data?.error) errMsg = data.error;
         if (typeof data?.code === 'string') errCode = data.code;
@@ -123,7 +124,12 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
           typeof window !== 'undefined'
         ) {
           window.dispatchEvent(
-            new CustomEvent(MAINTENANCE_EVENT, { detail: { message: data.error || '' } })
+            new CustomEvent(MAINTENANCE_EVENT, {
+              detail: {
+                message: data.error || '',
+                persistenceBlocked: Boolean(data.persistenceBlocked),
+              },
+            })
           );
         }
       } catch {
@@ -168,12 +174,22 @@ export async function downloadAuthedFile(url: string, fallbackFilename: string):
     let errMsg = `Error (${res.status})`;
     let errCode: string | undefined;
     try {
-      const data = (await res.json()) as { error?: string; code?: string; maintenanceMode?: boolean };
+      const data = (await res.json()) as {
+        error?: string;
+        code?: string;
+        maintenanceMode?: boolean;
+        persistenceBlocked?: boolean;
+      };
       if (data?.error) errMsg = data.error;
       if (typeof data?.code === 'string') errCode = data.code;
       if (res.status === 503 && data?.maintenanceMode && typeof window !== 'undefined') {
         window.dispatchEvent(
-          new CustomEvent(MAINTENANCE_EVENT, { detail: { message: data.error || '' } })
+          new CustomEvent(MAINTENANCE_EVENT, {
+            detail: {
+              message: data.error || '',
+              persistenceBlocked: Boolean(data.persistenceBlocked),
+            },
+          })
         );
       }
     } catch {

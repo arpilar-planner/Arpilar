@@ -7,18 +7,19 @@ import {
   ChevronRight,
   Columns3,
   ExternalLink,
-  RotateCcw,
 } from 'lucide-react';
-import { apiFetch, formatEventDateTime } from '../../lib/api';
+import { apiFetch } from '../../lib/api';
+import { getEventVenueBadge } from '../../lib/venues';
 import type { EventSummary, EventType, EventsTableColumnId } from '../../types';
 
 interface ColumnDef {
-  id: EventsTableColumnId;
-  group: 'Evento' | 'Asistencia' | 'Gastronomía' | 'Proveedores' | 'Seguimiento';
+  id: Exclude<EventsTableColumnId, 'clients'>;
   label: string;
+  fullLabel: string;
   defaultVisible: boolean;
   sortable?: boolean;
-  minWidth?: string;
+  align?: 'left' | 'right' | 'center';
+  widthClass?: string;
 }
 
 const EVENT_TYPE_LABELS: Record<EventType, string> = {
@@ -29,34 +30,54 @@ const EVENT_TYPE_LABELS: Record<EventType, string> = {
   personalizado: 'Otro',
 };
 
+const EVENT_TYPE_STYLES: Record<EventType, string> = {
+  casamiento: 'bg-[#FAF1F1] text-[#804248] border-[#EED8D8]',
+  corporativo: 'bg-[#EFF3F9] text-[#355178] border-[#D5E0EE]',
+  xv: 'bg-[#F5EFFA] text-[#64417D] border-[#E3D5EE]',
+  cumpleanos: 'bg-[#FCF6EB] text-[#85611D] border-[#EEDDBB]',
+  personalizado: 'bg-[#F4F5F4] text-[#525550] border-[#E1E4DF]',
+};
+
 const ALL_COLUMNS: ColumnDef[] = [
-  { id: 'name', group: 'Evento', label: 'Nombre del evento', defaultVisible: true, sortable: true, minWidth: 'min-w-[180px]' },
-  { id: 'clients', group: 'Evento', label: 'Clientes', defaultVisible: true, sortable: true, minWidth: 'min-w-[150px]' },
-  { id: 'date', group: 'Evento', label: 'Fecha', defaultVisible: true, sortable: true, minWidth: 'min-w-[135px]' },
-  { id: 'eventType', group: 'Evento', label: 'Tipo', defaultVisible: true, sortable: true, minWidth: 'min-w-[110px]' },
-  { id: 'venue', group: 'Evento', label: 'Salón', defaultVisible: true, sortable: true, minWidth: 'min-w-[140px]' },
-  { id: 'guests', group: 'Asistencia', label: 'Invitados', defaultVisible: true, sortable: true, minWidth: 'min-w-[90px]' },
-  { id: 'catering', group: 'Gastronomía', label: 'Catering', defaultVisible: true, sortable: true, minWidth: 'min-w-[130px]' },
-  { id: 'menuType', group: 'Gastronomía', label: 'Tipo de menú', defaultVisible: true, sortable: true, minWidth: 'min-w-[115px]' },
-  { id: 'ambientacion', group: 'Proveedores', label: 'Ambientación', defaultVisible: true, sortable: true, minWidth: 'min-w-[135px]' },
-  { id: 'dj', group: 'Proveedores', label: 'DJ / música', defaultVisible: true, sortable: true, minWidth: 'min-w-[125px]' },
-  { id: 'fotoVideo', group: 'Proveedores', label: 'Foto / video', defaultVisible: true, sortable: true, minWidth: 'min-w-[125px]' },
-  { id: 'otros', group: 'Proveedores', label: 'Otros', defaultVisible: false, sortable: true, minWidth: 'min-w-[130px]' },
-  { id: 'status', group: 'Seguimiento', label: 'Estado', defaultVisible: true, sortable: true, minWidth: 'min-w-[105px]' },
-  { id: 'observations', group: 'Seguimiento', label: 'Observaciones', defaultVisible: false, sortable: false, minWidth: 'min-w-[200px]' },
+  { id: 'name', label: 'Evento', fullLabel: 'Evento', defaultVisible: true, sortable: true, widthClass: 'w-[16%]' },
+  { id: 'date', label: 'Fecha', fullLabel: 'Fecha', defaultVisible: true, sortable: true, widthClass: 'w-[9%]' },
+  { id: 'eventType', label: 'Tipo', fullLabel: 'Tipo', defaultVisible: true, sortable: true, widthClass: 'w-[9%]' },
+  { id: 'venue', label: 'Salón', fullLabel: 'Salón', defaultVisible: true, sortable: true, widthClass: 'w-[13%]' },
+  { id: 'guests', label: 'Inv.', fullLabel: 'Invitados', defaultVisible: true, sortable: true, align: 'right', widthClass: 'w-[5%]' },
+  { id: 'catering', label: 'Catering', fullLabel: 'Catering', defaultVisible: true, sortable: true, widthClass: 'w-[9%]' },
+  { id: 'menuType', label: 'Menú', fullLabel: 'Tipo de menú', defaultVisible: true, sortable: true, widthClass: 'w-[7%]' },
+  { id: 'ambientacion', label: 'Ambient.', fullLabel: 'Ambientación', defaultVisible: true, sortable: true, widthClass: 'w-[9%]' },
+  { id: 'dj', label: 'DJ', fullLabel: 'DJ / música', defaultVisible: true, sortable: true, widthClass: 'w-[7%]' },
+  { id: 'fotoVideo', label: 'Foto/Video', fullLabel: 'Foto / video', defaultVisible: true, sortable: true, widthClass: 'w-[8%]' },
+  { id: 'otros', label: 'Otros', fullLabel: 'Otros', defaultVisible: false, sortable: true, widthClass: 'w-[8%]' },
+  { id: 'status', label: 'Estado', fullLabel: 'Estado', defaultVisible: true, sortable: true, widthClass: 'w-[8%]' },
+  { id: 'observations', label: 'Obs.', fullLabel: 'Observaciones', defaultVisible: false, sortable: false, widthClass: 'w-[14%]' },
 ];
 
 const DEFAULT_VISIBLE: EventsTableColumnId[] = ALL_COLUMNS.filter((c) => c.defaultVisible).map(
   (c) => c.id
 );
 
-function getClientsLabel(ev: EventSummary): string {
+function normCmp(s: string): string {
+  return (s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function getDistinctClientsSubtitle(ev: EventSummary): string {
   const parts = [ev.partner1Name, ev.partner2Name].map((s) => (s || '').trim()).filter(Boolean);
-  if (parts.length > 0) return parts.join(' & ');
-  if (ev.coupleAccounts && ev.coupleAccounts.length > 0) {
-    return ev.coupleAccounts.map((a) => a.displayName || a.username).join(', ');
+  if (parts.length === 0) return '';
+  const joined = parts.join(' & ');
+  const nameNorm = normCmp(ev.name || '');
+  const p1 = normCmp(parts[0] || '');
+  const p2 = normCmp(parts[1] || '');
+  // Omit redundant subtitle when event name already contains both partner names
+  if (nameNorm && p1 && nameNorm.includes(p1) && (!p2 || nameNorm.includes(p2))) {
+    return '';
   }
-  return '';
+  return joined;
 }
 
 function getTypeLabel(ev: EventSummary): string {
@@ -76,12 +97,21 @@ function getGuestsValue(ev: EventSummary): number {
   return ev.expectedGuests > 0 ? ev.expectedGuests : ev.registeredCount || 0;
 }
 
+function formatCompactDate(iso: string): { date: string; time: string } {
+  if (!iso) return { date: '', time: '' };
+  const [datePart, timeRaw] = iso.split('T');
+  const bits = (datePart || '').split('-');
+  if (bits.length !== 3) return { date: iso, time: '' };
+  const shortYear = bits[0].slice(-2);
+  const date = `${bits[2]}/${bits[1]}/${shortYear}`;
+  const time = timeRaw ? `${timeRaw.slice(0, 5)} hs` : '';
+  return { date, time };
+}
+
 function getCellRaw(ev: EventSummary, col: EventsTableColumnId): string {
   switch (col) {
     case 'name':
       return ev.name || '';
-    case 'clients':
-      return getClientsLabel(ev);
     case 'date':
       return ev.startAt || '';
     case 'eventType':
@@ -93,7 +123,10 @@ function getCellRaw(ev: EventSummary, col: EventsTableColumnId): string {
     case 'catering':
       return ev.cateringSummary?.names || '';
     case 'menuType':
-      return ev.cateringSummary?.menuType || (ev.eventFormat === 'formal' ? 'Formal' : ev.eventFormat === 'coctel' ? 'Cocktail' : '');
+      return (
+        ev.cateringSummary?.menuType ||
+        (ev.eventFormat === 'formal' ? 'Formal' : ev.eventFormat === 'coctel' ? 'Cocktail' : '')
+      );
     case 'ambientacion':
       return ev.providersSummary?.ambientacion || '';
     case 'dj':
@@ -114,9 +147,10 @@ function getCellRaw(ev: EventSummary, col: EventsTableColumnId): string {
 export const MyEventsTableView: React.FC<{
   events: EventSummary[];
   searchQuery: string;
+  statusFilter: 'en_proceso' | 'finalizado';
   onOpenEvent: (eventId: string) => void;
   showObservationsColumn?: boolean;
-}> = ({ events, searchQuery, onOpenEvent, showObservationsColumn = true }) => {
+}> = ({ events, searchQuery, statusFilter, onOpenEvent, showObservationsColumn = true }) => {
   const availableColumns = useMemo(
     () => (showObservationsColumn ? ALL_COLUMNS : ALL_COLUMNS.filter((c) => c.id !== 'observations')),
     [showObservationsColumn]
@@ -125,12 +159,6 @@ export const MyEventsTableView: React.FC<{
   const [visibleCols, setVisibleCols] = useState<EventsTableColumnId[]>(DEFAULT_VISIBLE);
   const [colsOpen, setColsOpen] = useState(false);
   const [savingPrefs, setSavingPrefs] = useState(false);
-
-  const [filterDateFrom, setFilterDateFrom] = useState('');
-  const [filterDateTo, setFilterDateTo] = useState('');
-  const [filterType, setFilterType] = useState('');
-  const [filterCatering, setFilterCatering] = useState('');
-  const [filterStatus, setFilterStatus] = useState<'all' | 'en_proceso' | 'finalizado'>('all');
 
   const [sortCol, setSortCol] = useState<EventsTableColumnId>('date');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
@@ -142,8 +170,8 @@ export const MyEventsTableView: React.FC<{
       .then((res) => {
         if (!active) return;
         if (Array.isArray(res.eventsTableColumns) && res.eventsTableColumns.length > 0) {
-          const valid = res.eventsTableColumns.filter((id) =>
-            availableColumns.some((c) => c.id === id)
+          const valid = res.eventsTableColumns.filter(
+            (id) => id !== 'clients' && availableColumns.some((c) => c.id === id)
           );
           if (valid.length > 0) setVisibleCols(valid);
         }
@@ -179,42 +207,14 @@ export const MyEventsTableView: React.FC<{
     persistVisibleCols(ordered);
   };
 
-  const cateringOptions = useMemo(() => {
-    const set = new Set<string>();
-    for (const ev of events) {
-      const raw = (ev.cateringSummary?.names || '').split(',').map((s) => s.trim()).filter(Boolean);
-      raw.forEach((name) => set.add(name));
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'es'));
-  }, [events]);
-
-  const typeOptions = useMemo(() => {
-    const set = new Set<string>();
-    for (const ev of events) {
-      set.add(getTypeLabel(ev));
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'es'));
-  }, [events]);
-
   const filteredAndSorted = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const filtered = events.filter((ev) => {
+      if (ev.status !== statusFilter) return false;
       if (q) {
-        const hay = `${ev.name} ${ev.code} ${getClientsLabel(ev)} ${getVenueLabel(ev)} ${ev.cateringSummary?.names || ''}`.toLowerCase();
+        const hay = `${ev.name} ${ev.code} ${ev.partner1Name || ''} ${ev.partner2Name || ''} ${getVenueLabel(ev)} ${ev.cateringSummary?.names || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
-      if (filterStatus !== 'all' && ev.status !== filterStatus) return false;
-      if (filterType && getTypeLabel(ev) !== filterType) return false;
-      if (filterCatering) {
-        if (filterCatering === '__none__') {
-          if ((ev.cateringSummary?.names || '').trim()) return false;
-        } else if (!(ev.cateringSummary?.names || '').toLowerCase().includes(filterCatering.toLowerCase())) {
-          return false;
-        }
-      }
-      const evDate = (ev.startAt || '').slice(0, 10);
-      if (filterDateFrom && (!evDate || evDate < filterDateFrom)) return false;
-      if (filterDateTo && (!evDate || evDate > filterDateTo)) return false;
       return true;
     });
 
@@ -230,25 +230,12 @@ export const MyEventsTableView: React.FC<{
       if (!vb) return -1;
       return va.localeCompare(vb, 'es', { numeric: true }) * mult;
     });
-  }, [events, searchQuery, filterStatus, filterType, filterCatering, filterDateFrom, filterDateTo, sortCol, sortDir]);
+  }, [events, searchQuery, statusFilter, sortCol, sortDir]);
 
   const activeColumns = useMemo(
     () => availableColumns.filter((c) => visibleCols.includes(c.id)),
     [availableColumns, visibleCols]
   );
-
-  const groupedHeaders = useMemo(() => {
-    const groups: { name: string; count: number }[] = [];
-    for (const col of activeColumns) {
-      const last = groups[groups.length - 1];
-      if (last && last.name === col.group) {
-        last.count += 1;
-      } else {
-        groups.push({ name: col.group, count: 1 });
-      }
-    }
-    return groups;
-  }, [activeColumns]);
 
   const handleSort = (colId: EventsTableColumnId) => {
     if (sortCol === colId) {
@@ -259,114 +246,37 @@ export const MyEventsTableView: React.FC<{
     }
   };
 
-  const hasFilters = Boolean(
-    filterDateFrom || filterDateTo || filterType || filterCatering || filterStatus !== 'all'
-  );
-
-  const resetFilters = () => {
-    setFilterDateFrom('');
-    setFilterDateTo('');
-    setFilterType('');
-    setFilterCatering('');
-    setFilterStatus('all');
-  };
-
   return (
-    <div className="space-y-3">
-      {/* Combinable filters + column picker */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E4E6E3] bg-white p-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="date"
-            value={filterDateFrom}
-            onChange={(e) => setFilterDateFrom(e.target.value)}
-            aria-label="Fecha desde"
-            title="Fecha desde"
-            className="h-8 rounded-lg border border-[#D2D6D0] bg-white px-2 text-[11px] text-[#111111] focus:border-[#6F7E60] focus:outline-none"
-          />
-          <span className="text-[11px] text-[#727570]">a</span>
-          <input
-            type="date"
-            value={filterDateTo}
-            onChange={(e) => setFilterDateTo(e.target.value)}
-            aria-label="Fecha hasta"
-            title="Fecha hasta"
-            className="h-8 rounded-lg border border-[#D2D6D0] bg-white px-2 text-[11px] text-[#111111] focus:border-[#6F7E60] focus:outline-none"
-          />
-
-          <select
-            value={filterType}
-            onChange={(e) => setFilterType(e.target.value)}
-            aria-label="Filtrar por tipo de evento"
-            className="h-8 rounded-lg border border-[#D2D6D0] bg-white px-2.5 text-[11px] text-[#111111] focus:border-[#6F7E60] focus:outline-none"
-          >
-            <option value="">Todos los tipos</option>
-            {typeOptions.map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={filterCatering}
-            onChange={(e) => setFilterCatering(e.target.value)}
-            aria-label="Filtrar por catering"
-            className="h-8 rounded-lg border border-[#D2D6D0] bg-white px-2.5 text-[11px] text-[#111111] focus:border-[#6F7E60] focus:outline-none"
-          >
-            <option value="">Todos los caterings</option>
-            <option value="__none__">Sin catering</option>
-            {cateringOptions.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={filterStatus}
-            onChange={(e) => setFilterStatus(e.target.value as 'all' | 'en_proceso' | 'finalizado')}
-            aria-label="Filtrar por estado"
-            className="h-8 rounded-lg border border-[#D2D6D0] bg-white px-2.5 text-[11px] text-[#111111] focus:border-[#6F7E60] focus:outline-none"
-          >
-            <option value="all">Todos los estados</option>
-            <option value="en_proceso">En proceso</option>
-            <option value="finalizado">Finalizado</option>
-          </select>
-
-          {hasFilters && (
-            <button
-              type="button"
-              onClick={resetFilters}
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#D2D6D0] bg-[#F4F5F4] px-2.5 text-[11px] font-medium text-[#232323] hover:text-[#111111]"
-            >
-              <RotateCcw className="h-3 w-3" />
-              Limpiar
-            </button>
-          )}
-        </div>
+    <div className="space-y-2.5">
+      {/* Slim header strip with count + column picker */}
+      <div className="flex items-center justify-between gap-2 px-0.5">
+        <p className="text-xs text-[#525550] tabular-nums">
+          {filteredAndSorted.length}{' '}
+          {filteredAndSorted.length === 1 ? 'evento' : 'eventos'}{' '}
+          {statusFilter === 'en_proceso' ? 'en proceso' : 'finalizados'}
+        </p>
 
         <div className="relative">
           <button
             type="button"
             onClick={() => setColsOpen((v) => !v)}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#D2D6D0] bg-white px-2.5 text-[11px] font-medium text-[#111111] hover:bg-[#F4F5F4]"
+            className="inline-flex h-7 items-center gap-1.5 rounded-full border border-[#D2D6D0] bg-white px-2.5 text-[11px] font-medium text-[#232323] hover:bg-[#F4F5F4] transition-colors"
           >
             <Columns3 className="h-3.5 w-3.5 text-[#6F7E60]" />
             <span>Columnas ({activeColumns.length})</span>
           </button>
 
           {colsOpen && (
-            <div className="absolute right-0 top-9 z-30 w-60 rounded-xl border border-[#D2D6D0] bg-white p-3 shadow-lg">
+            <div className="absolute right-0 top-8 z-30 w-56 rounded-xl border border-[#D2D6D0] bg-white p-3 shadow-lg">
               <div className="mb-2 flex items-center justify-between">
-                <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#525550]">
-                  Mostrar columnas
+                <span className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[#525550]">
+                  Columnas visibles
                 </span>
                 {savingPrefs && (
                   <span className="text-[10px] text-[#5A684C]">Guardando...</span>
                 )}
               </div>
-              <div className="max-h-64 space-y-1 overflow-y-auto pr-1">
+              <div className="max-h-64 space-y-0.5 overflow-y-auto pr-1">
                 {availableColumns.map((col) => {
                   const checked = visibleCols.includes(col.id);
                   return (
@@ -381,8 +291,7 @@ export const MyEventsTableView: React.FC<{
                         onChange={() => toggleColumn(col.id)}
                         className="h-3.5 w-3.5 rounded border-[#D2D6D0] accent-[#6F7E60]"
                       />
-                      <span className="truncate">{col.label}</span>
-                      <span className="ml-auto text-[9.5px] text-[#727570]">{col.group}</span>
+                      <span className="truncate">{col.fullLabel}</span>
                     </label>
                   );
                 })}
@@ -390,7 +299,11 @@ export const MyEventsTableView: React.FC<{
               <div className="mt-2.5 flex items-center justify-between border-t border-[#E4E6E3] pt-2">
                 <button
                   type="button"
-                  onClick={() => persistVisibleCols(DEFAULT_VISIBLE.filter((id) => availableColumns.some((c) => c.id === id)))}
+                  onClick={() =>
+                    persistVisibleCols(
+                      DEFAULT_VISIBLE.filter((id) => availableColumns.some((c) => c.id === id))
+                    )
+                  }
                   className="text-[11px] font-medium text-[#5A684C] hover:underline"
                 >
                   Restablecer
@@ -408,52 +321,53 @@ export const MyEventsTableView: React.FC<{
         </div>
       </div>
 
-      {/* Table wrapper with horizontal scroll */}
-      <div className="overflow-hidden rounded-2xl border border-[#E4E6E3] bg-white shadow-[0_1px_2px_rgba(17,17,17,0.03)]">
+      {/* Single-header clean table */}
+      <div className="overflow-hidden rounded-2xl border border-[#E4E6E3] bg-white shadow-[0_1px_3px_rgba(17,17,17,0.03)]">
         {filteredAndSorted.length === 0 ? (
           <div className="px-6 py-12 text-center text-sm text-[#525550]">
-            No hay eventos que coincidan con los filtros seleccionados.
+            {searchQuery.trim()
+              ? 'No hay eventos que coincidan con la búsqueda.'
+              : statusFilter === 'en_proceso'
+                ? 'No tenés eventos en proceso.'
+                : 'Todavía no tenés eventos finalizados.'}
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
+            <table className="w-full min-w-[780px] border-collapse text-left text-[11.5px]">
               <thead>
-                <tr className="border-b border-[#E4E6E3] bg-[#F8F9F7]">
-                  <th className="w-9 px-2 py-1.5" aria-label="Detalle desplegable" />
-                  {groupedHeaders.map((g, idx) => (
-                    <th
-                      key={`${g.name}-${idx}`}
-                      colSpan={g.count}
-                      className="border-l border-[#E4E6E3] px-3 py-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#5A684C]"
-                    >
-                      {g.name}
-                    </th>
-                  ))}
-                </tr>
-                <tr className="border-b border-[#E4E6E3] bg-white">
-                  <th className="w-9 px-2 py-2.5" />
+                <tr className="border-b border-[#DFE4DA] bg-[#F2F4EF]">
+                  <th className="w-8 px-1.5 py-2.5" aria-label="Detalle desplegable" />
                   {activeColumns.map((col) => {
                     const isSorted = sortCol === col.id;
+                    const alignClass =
+                      col.align === 'right'
+                        ? 'text-right'
+                        : col.align === 'center'
+                          ? 'text-center'
+                          : 'text-left';
                     return (
                       <th
                         key={col.id}
-                        className={`border-l border-[#F1F3EE] px-3 py-2.5 font-medium text-[#525550] whitespace-nowrap ${col.minWidth || ''}`}
+                        title={col.fullLabel}
+                        className={`px-2 py-2.5 text-[11px] font-semibold tracking-[0.01em] text-[#45503A] whitespace-nowrap ${alignClass} ${col.widthClass || ''}`}
                       >
                         {col.sortable ? (
                           <button
                             type="button"
                             onClick={() => handleSort(col.id)}
-                            className="inline-flex items-center gap-1 hover:text-[#111111]"
+                            className={`inline-flex items-center gap-0.5 hover:text-[#111111] transition-colors ${
+                              col.align === 'right' ? 'justify-end' : ''
+                            }`}
                           >
                             <span>{col.label}</span>
                             {isSorted ? (
                               sortDir === 'asc' ? (
-                                <ArrowUp className="h-3 w-3 text-[#6F7E60]" />
+                                <ArrowUp className="h-3 w-3 text-[#5A684C]" />
                               ) : (
-                                <ArrowDown className="h-3 w-3 text-[#6F7E60]" />
+                                <ArrowDown className="h-3 w-3 text-[#5A684C]" />
                               )
                             ) : (
-                              <ArrowUpDown className="h-3 w-3 opacity-40" />
+                              <ArrowUpDown className="h-2.5 w-2.5 opacity-35" />
                             )}
                           </button>
                         ) : (
@@ -464,23 +378,41 @@ export const MyEventsTableView: React.FC<{
                   })}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E4E6E3]">
-                {filteredAndSorted.map((ev) => {
+              <tbody className="divide-y divide-[#ECEEEB]">
+                {filteredAndSorted.map((ev, rowIdx) => {
                   const isExpanded = Boolean(expandedIds[ev.id]);
-                  const clients = getClientsLabel(ev);
+                  const clientsSub = getDistinctClientsSubtitle(ev);
                   const guestsVal = getGuestsValue(ev);
+                  const compactDt = formatCompactDate(ev.startAt);
+                  const venueBadge = getEventVenueBadge(
+                    ev.venueName,
+                    ev.venueArea,
+                    ev.venueColor
+                  );
+                  const shortVenueLabel = venueBadge.fullLabel
+                    .replace('Espacio Mendoza · ', '')
+                    .replace('Finca Madero · ', '')
+                    .replace('Posada Espacio Mendoza', 'Posada');
+                  const typeStyle =
+                    EVENT_TYPE_STYLES[ev.eventType] || EVENT_TYPE_STYLES.personalizado;
                   const menuType =
                     ev.cateringSummary?.menuType ||
-                    (ev.eventFormat === 'formal' ? 'Formal' : ev.eventFormat === 'coctel' ? 'Cocktail' : '');
+                    (ev.eventFormat === 'formal'
+                      ? 'Formal'
+                      : ev.eventFormat === 'coctel'
+                        ? 'Cocktail'
+                        : '');
 
                   return (
                     <React.Fragment key={ev.id}>
                       <tr
                         onClick={() => onOpenEvent(ev.id)}
-                        className="cursor-pointer transition-colors hover:bg-[#F4F5F4]/60"
+                        className={`cursor-pointer transition-colors hover:bg-[#EEF2EA]/70 ${
+                          rowIdx % 2 === 1 ? 'bg-[#FAFBFA]' : 'bg-white'
+                        }`}
                       >
                         <td
-                          className="px-2 py-3 text-center"
+                          className="px-1.5 py-2.5 text-center align-middle"
                           onClick={(e) => {
                             e.stopPropagation();
                             setExpandedIds((prev) => ({ ...prev, [ev.id]: !prev[ev.id] }));
@@ -488,8 +420,16 @@ export const MyEventsTableView: React.FC<{
                         >
                           <button
                             type="button"
-                            aria-label={isExpanded ? 'Ocultar proveedores y observaciones' : 'Desplegar proveedores y observaciones'}
-                            className="rounded p-0.5 text-[#525550] hover:bg-[#E4E6E3] hover:text-[#111111]"
+                            aria-label={
+                              isExpanded
+                                ? 'Ocultar proveedores y observaciones'
+                                : 'Desplegar proveedores y observaciones'
+                            }
+                            className={`inline-flex h-6 w-6 items-center justify-center rounded-md border transition-colors ${
+                              isExpanded
+                                ? 'border-[#6F7E60] bg-[#F1F3EE] text-[#45503A]'
+                                : 'border-[#E0E4DD] bg-white text-[#646960] hover:border-[#6F7E60] hover:text-[#111111]'
+                            }`}
                           >
                             {isExpanded ? (
                               <ChevronDown className="h-3.5 w-3.5" />
@@ -500,87 +440,180 @@ export const MyEventsTableView: React.FC<{
                         </td>
 
                         {activeColumns.map((col) => {
-                          let content: React.ReactNode = '—';
+                          let content: React.ReactNode = (
+                            <span className="text-[#B5BAB2]">—</span>
+                          );
+                          const alignClass =
+                            col.align === 'right'
+                              ? 'text-right'
+                              : col.align === 'center'
+                                ? 'text-center'
+                                : 'text-left';
+
                           switch (col.id) {
                             case 'name':
                               content = (
-                                <div className="flex items-center gap-1.5 font-medium text-[#111111]">
-                                  <span className="truncate max-w-[200px]">{ev.name || '—'}</span>
-                                  <span className="text-[10px] font-normal text-[#727570] tabular-nums shrink-0">
-                                    #{ev.code}
-                                  </span>
+                                <div className="min-w-0 leading-tight">
+                                  <div className="flex items-baseline gap-1.5 flex-wrap">
+                                    <span className="font-medium text-[#111111] break-words">
+                                      {ev.name || '—'}
+                                    </span>
+                                    <span className="text-[10px] font-normal text-[#7B8077] tabular-nums shrink-0">
+                                      #{ev.code}
+                                    </span>
+                                  </div>
+                                  {clientsSub && (
+                                    <p className="mt-0.5 text-[10.5px] text-[#6E736B] truncate max-w-[190px]">
+                                      {clientsSub}
+                                    </p>
+                                  )}
                                 </div>
                               );
                               break;
-                            case 'clients':
-                              content = clients ? <span className="text-[#232323]">{clients}</span> : '—';
-                              break;
                             case 'date':
-                              content = ev.startAt ? (
-                                <span className="tabular-nums text-[#232323] whitespace-nowrap">
-                                  {formatEventDateTime(ev.startAt)}
-                                </span>
+                              content = compactDt.date ? (
+                                <div className="tabular-nums leading-tight whitespace-nowrap">
+                                  <div className="font-medium text-[#1E201C]">{compactDt.date}</div>
+                                  {compactDt.time && (
+                                    <div className="mt-0.5 text-[10px] text-[#72776E]">
+                                      {compactDt.time}
+                                    </div>
+                                  )}
+                                </div>
                               ) : (
-                                '—'
+                                <span className="text-[#B5BAB2]">—</span>
                               );
                               break;
                             case 'eventType':
-                              content = getTypeLabel(ev) || '—';
-                              break;
-                            case 'venue':
-                              content = getVenueLabel(ev) || '—';
-                              break;
-                            case 'guests':
-                              content = guestsVal > 0 ? (
-                                <span className="tabular-nums font-medium text-[#111111]">{guestsVal}</span>
-                              ) : (
-                                '—'
+                              content = (
+                                <span
+                                  className={`inline-block rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium whitespace-nowrap ${typeStyle}`}
+                                >
+                                  {getTypeLabel(ev) || '—'}
+                                </span>
                               );
                               break;
+                            case 'venue':
+                              content = ev.venueName || ev.venueArea ? (
+                                <div
+                                  className="flex items-center gap-1.5 min-w-0"
+                                  title={venueBadge.fullLabel}
+                                >
+                                  <span
+                                    className="inline-flex h-5 min-w-[26px] shrink-0 items-center justify-center rounded px-1 text-[9px] font-semibold tracking-[0.02em] text-white shadow-sm"
+                                    style={{ backgroundColor: venueBadge.color }}
+                                  >
+                                    {venueBadge.code}
+                                  </span>
+                                  <span className="text-[#232622] leading-tight break-words">
+                                    {shortVenueLabel}
+                                  </span>
+                                </div>
+                              ) : (
+                                <span className="text-[#B5BAB2]">—</span>
+                              );
+                              break;
+                            case 'guests':
+                              content =
+                                guestsVal > 0 ? (
+                                  <span className="tabular-nums font-semibold text-[#111111]">
+                                    {guestsVal}
+                                  </span>
+                                ) : (
+                                  <span className="text-[#B5BAB2]">—</span>
+                                );
+                              break;
                             case 'catering':
-                              content = ev.cateringSummary?.names || '—';
+                              content = ev.cateringSummary?.names ? (
+                                <span className="text-[#232622] leading-tight break-words">
+                                  {ev.cateringSummary.names}
+                                </span>
+                              ) : (
+                                <span className="text-[#B5BAB2]">—</span>
+                              );
                               break;
                             case 'menuType':
-                              content = menuType || '—';
+                              content = menuType ? (
+                                <span
+                                  className={`inline-block rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium whitespace-nowrap ${
+                                    /cocktail|c[oó]ctel/i.test(menuType)
+                                      ? 'border-[#D3E2CD] bg-[#EEF4EC] text-[#415C38]'
+                                      : 'border-[#E6DDD0] bg-[#F7F3EC] text-[#665339]'
+                                  }`}
+                                >
+                                  {menuType}
+                                </span>
+                              ) : (
+                                <span className="text-[#B5BAB2]">—</span>
+                              );
                               break;
                             case 'ambientacion':
-                              content = ev.providersSummary?.ambientacion || '—';
+                              content = ev.providersSummary?.ambientacion ? (
+                                <span className="text-[#232622] leading-tight break-words">
+                                  {ev.providersSummary.ambientacion}
+                                </span>
+                              ) : (
+                                <span className="text-[#B5BAB2]">—</span>
+                              );
                               break;
                             case 'dj':
-                              content = ev.providersSummary?.dj || '—';
+                              content = ev.providersSummary?.dj ? (
+                                <span className="text-[#232622] leading-tight break-words">
+                                  {ev.providersSummary.dj}
+                                </span>
+                              ) : (
+                                <span className="text-[#B5BAB2]">—</span>
+                              );
                               break;
                             case 'fotoVideo':
-                              content = ev.providersSummary?.fotoVideo || '—';
+                              content = ev.providersSummary?.fotoVideo ? (
+                                <span className="text-[#232622] leading-tight break-words">
+                                  {ev.providersSummary.fotoVideo}
+                                </span>
+                              ) : (
+                                <span className="text-[#B5BAB2]">—</span>
+                              );
                               break;
                             case 'otros':
-                              content = ev.providersSummary?.otros || '—';
+                              content = ev.providersSummary?.otros ? (
+                                <span className="text-[#232622] leading-tight break-words">
+                                  {ev.providersSummary.otros}
+                                </span>
+                              ) : (
+                                <span className="text-[#B5BAB2]">—</span>
+                              );
                               break;
                             case 'status':
                               content = (
                                 <span
-                                  className={`font-medium whitespace-nowrap ${
-                                    ev.status === 'finalizado' ? 'text-[#525550]' : 'text-[#5A684C]'
+                                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium whitespace-nowrap ${
+                                    ev.status === 'finalizado'
+                                      ? 'border-[#DCDFE0] bg-[#F4F5F6] text-[#525550]'
+                                      : 'border-[#CFD9C5] bg-[#EEF3E8] text-[#455635]'
                                   }`}
                                 >
+                                  <span
+                                    className={`h-1.5 w-1.5 rounded-full ${
+                                      ev.status === 'finalizado' ? 'bg-[#8E9390]' : 'bg-[#6F7E60]'
+                                    }`}
+                                  />
                                   {ev.status === 'finalizado' ? 'Finalizado' : 'En proceso'}
                                 </span>
                               );
                               break;
                             case 'observations':
                               content = ev.observationsSummary ? (
-                                <span className="line-clamp-2 max-w-[260px] text-[#232323]">
+                                <span className="line-clamp-2 max-w-[200px] text-[#232622] leading-snug">
                                   {ev.observationsSummary}
                                 </span>
                               ) : (
-                                '—'
+                                <span className="text-[#B5BAB2]">—</span>
                               );
                               break;
                           }
+
                           return (
-                            <td
-                              key={col.id}
-                              className="border-l border-[#F4F5F4] px-3 py-3 text-[#232323] align-middle"
-                            >
+                            <td key={col.id} className={`px-2 py-2.5 align-middle ${alignClass}`}>
                               {content}
                             </td>
                           );
@@ -588,9 +621,9 @@ export const MyEventsTableView: React.FC<{
                       </tr>
 
                       {isExpanded && (
-                        <tr className="bg-[#F8F9F7]">
-                          <td colSpan={activeColumns.length + 1} className="px-4 py-3.5 sm:px-6">
-                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+                        <tr className="bg-[#F6F8F4]">
+                          <td colSpan={activeColumns.length + 1} className="px-4 py-3.5 sm:px-5">
+                            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
                               <div>
                                 <p className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[#5A684C]">
                                   Ambientación
@@ -624,8 +657,8 @@ export const MyEventsTableView: React.FC<{
                                 </p>
                               </div>
                             </div>
-                            {showObservationsColumn && (
-                              <div className="mt-3 border-t border-[#E4E6E3] pt-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                            <div className="mt-3 border-t border-[#E0E5DA] pt-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                              {showObservationsColumn ? (
                                 <div className="text-xs">
                                   <span className="font-semibold uppercase tracking-[0.06em] text-[10px] text-[#5A684C] mr-2">
                                     Observaciones:
@@ -634,16 +667,18 @@ export const MyEventsTableView: React.FC<{
                                     {ev.observationsSummary || '—'}
                                   </span>
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={() => onOpenEvent(ev.id)}
-                                  className="inline-flex shrink-0 items-center gap-1 self-start rounded-full border border-[#D2D6D0] bg-white px-3 py-1 text-[11px] font-medium text-[#111111] hover:bg-[#F1F3EE]"
-                                >
-                                  <span>Abrir ficha</span>
-                                  <ExternalLink className="h-3 w-3" />
-                                </button>
-                              </div>
-                            )}
+                              ) : (
+                                <div />
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => onOpenEvent(ev.id)}
+                                className="inline-flex shrink-0 items-center gap-1 self-start rounded-full border border-[#D2D6D0] bg-white px-3 py-1 text-[11px] font-medium text-[#111111] hover:bg-[#F1F3EE]"
+                              >
+                                <span>Abrir ficha</span>
+                                <ExternalLink className="h-3 w-3" />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       )}
